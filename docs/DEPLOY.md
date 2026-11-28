@@ -268,6 +268,39 @@ After the first merge to `main`, GitHub → your profile → **Packages** →
 `amanfold-server` → *Package settings* → **Change visibility → Public**.
 Until then the server builds the image itself (about 10 minutes).
 
+## Sharing a server with other sites
+
+When nginx on the server already owns ports 80 and 443 (for example a VPS
+that also hosts another website), run Amanfold without its own Caddy:
+
+1. Do **not** run `scripts/prepare-host.sh`; the server's own firewall,
+   SSH and fail2ban setup stay as they are. Docker must be installed.
+2. `sudo git clone https://github.com/dream1438/amanfold.git /opt/amanfold`
+3. In `deploy/.env`, set `COMPOSE_PROFILES=` (empty). `ACME_EMAIL` is then
+   not needed. Fill in the rest as in step 7.
+4. `cd /opt/amanfold/deploy && sudo sh scripts/install.sh` starts the
+   server (on `127.0.0.1:8080` only) and backups.
+5. Install the nginx site and certificates:
+
+   ```sh
+   sudo cp nginx/amanfold.conf /etc/nginx/sites-available/amanfold.conf
+   sudo ln -s ../sites-available/amanfold.conf /etc/nginx/sites-enabled/
+   sudo nginx -t && sudo systemctl reload nginx
+   sudo certbot --nginx --redirect -d api.amanfold.com -d amanfold.com -d www.amanfold.com
+   ```
+
+   The DNS records from step 3 must already point at this server.
+
+The nginx site sets the same headers as the Caddy setup, writes no access
+log, and *replaces* `X-Forwarded-For` with the real client address (the
+server trusts the rightmost address, so appending would let clients pick
+their own rate-limit identity). nginx sees IPv6 clients directly.
+
+Trade-off: anything that compromises another site on the same machine
+reaches the Amanfold server too. Vaults stay end-to-end encrypted, but the
+server could be taken offline or its key stolen to impersonate it. Move
+Amanfold to its own server before leaving beta.
+
 ## Routine work
 
 | Task | Command (in `/opt/amanfold/deploy`) |

@@ -42,6 +42,9 @@ services:
 
   caddy:
     image: caddy:2.10-alpine
+    # Off on a shared server whose own nginx owns ports 80/443 (see
+    # nginx/amanfold.conf); set COMPOSE_PROFILES=caddy in .env otherwise.
+    profiles: ["caddy"]
     restart: unless-stopped
     depends_on: [server]
     # Host networking: Caddy sees every client's real IPv4 and IPv6 address
