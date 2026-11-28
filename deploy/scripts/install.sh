@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 
 [ -f .env ] || { cp env.example .env; chmod 600 .env; echo "Created .env. Fill it in (nano .env), then run this again."; exit 1; }
 setting() { sed -n "s/^$1=//p" .env | tail -n1; }
-for v in ACME_EMAIL AMANFOLD_SMTP_URL AMANFOLD_MAIL_FROM RESTIC_REPOSITORY; do
+required="AMANFOLD_SMTP_URL AMANFOLD_MAIL_FROM RESTIC_REPOSITORY"
+case $(setting COMPOSE_PROFILES) in *caddy*) required="ACME_EMAIL $required" ;; esac
+for v in $required; do
   val=$(setting $v)
   [ -n "$val" ] && [ "$val" != "you@example.com" ] || { echo "Set $v in .env first."; exit 1; }
 done
