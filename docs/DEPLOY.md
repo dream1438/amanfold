@@ -159,7 +159,23 @@ Check after a few minutes: `nslookup api.amanfold.com` shows the server IP.
 ssh root@<server IPv4>
 ```
 
-### 5. Set up email (you, at Resend)
+### 5. Set up email (you)
+
+**Hostinger Email** (simplest if your domain is at Hostinger, and what the
+beta uses): hPanel → **Emails** → amanfold.com → **Create email account**
+`no-reply@amanfold.com`. Give it a long random password whose only symbols
+are `-` `_` `.` or `~` (other symbols would need URL escaping). Hostinger
+adds its own MX, SPF and DKIM records automatically. Add the DMARC record
+below. In step 7 the setting is:
+
+```
+AMANFOLD_SMTP_URL=smtps://no-reply%40amanfold.com:<password>@smtp.hostinger.com:465
+```
+
+Hostinger limits how many emails a mailbox may send per day. That is plenty
+for a beta, but move to a sending service such as Resend before a big launch.
+
+**Or Resend:**
 
 resend.com → sign up → **Domains → Add domain** `amanfold.com`, region
 **EU (Ireland)** if the server is in Europe. Resend shows about four records;
@@ -205,6 +221,21 @@ history, which at beta size is still pennies.
 Then **Application Keys → Add**: access to `amanfold-backups` only, *Read and
 Write*. Note the endpoint shown on the bucket (for example
 `s3.eu-central-003.backblazeb2.com`), the keyID and the applicationKey.
+
+**Or Google Drive** (free, what the beta uses for now). Set
+`RESTIC_REPOSITORY=rclone:gdrive:amanfold-backups` in step 7, then on the
+server run `sudo sh scripts/rclone-drive.sh` from `/opt/amanfold/deploy`. It
+walks you through connecting Drive. One step runs `rclone authorize "drive"`
+on your own computer (Windows: `winget install Rclone.Rclone`), where you
+sign in to Google; paste what it prints back into the server terminal. The
+scope `drive.file` means the server can only see the files it created.
+
+Backups are encrypted by restic before they leave the server, so Google
+only stores unreadable data. The catch: **Drive has no Object Lock.**
+Someone who took over the server could use its Drive token to delete the
+backups. Use Drive for the beta only, and move to B2 with Object Lock (or a
+Storage Box with snapshots) before inviting many users. Also keep the
+Drive account protected with two-step verification.
 
 **Or Hetzner Storage Box**: order a BX11, enable *SSH support* and
 **automatic snapshots** (daily, keep 30), so a compromised server cannot wipe
