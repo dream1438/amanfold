@@ -26,6 +26,7 @@ jobs:
         working-directory: deploy
         run: |
           cat > .env <<'ENV'
+          COMPOSE_PROFILES=caddy
           API_DOMAIN=api.localhost
           SITE_DOMAIN=localhost
           ACME_EMAIL=ci@example.org
