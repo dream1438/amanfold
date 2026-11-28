@@ -86,6 +86,9 @@ services:
       - data:/data
       # SFTP (Hetzner Storage Box): key created by scripts/install.sh.
       - ./secrets/ssh:/root/.ssh:ro
+      # Google Drive via rclone: rclone.conf made by scripts/rclone-drive.sh.
+      # Writable because rclone refreshes the Drive access token in it.
+      - ./secrets/rclone:/root/.config/rclone
     logging: *logging
 
 volumes:

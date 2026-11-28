@@ -14,7 +14,7 @@ for v in $required; do
   [ -n "$val" ] && [ "$val" != "you@example.com" ] || { echo "Set $v in .env first."; exit 1; }
 done
 
-mkdir -p secrets/ssh
+mkdir -p secrets/ssh secrets/rclone
 chmod 700 secrets
 
 if [ ! -s secrets/restic-password ]; then
@@ -46,6 +46,10 @@ if [ ! -f secrets/ssh/id_ed25519 ]; then
   echo "Backup SSH key created. Add it to the Storage Box (Hetzner console > Storage Box > SSH keys):"
   cat secrets/ssh/id_ed25519.pub
 fi
+;; esac
+
+case $(setting RESTIC_REPOSITORY) in rclone:*)
+[ -s secrets/rclone/rclone.conf ] || { echo "Connect Google Drive first: sudo sh scripts/rclone-drive.sh"; exit 1; }
 ;; esac
 
 docker compose build backup
