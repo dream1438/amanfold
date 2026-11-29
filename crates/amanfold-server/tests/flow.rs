@@ -46,6 +46,19 @@ impl Srv {
         }
     }
 
+    /// On a database file, so reads use the read-only connections.
+    fn on_disk(path: &str) -> Self {
+        let mail = Arc::new(MemoryMailer::default());
+        let secrets = Secrets::generate();
+        let pin = secrets.opaque.public_key();
+        let state = AppState::open(Config::default(), secrets, path, mail.clone()).unwrap();
+        Self {
+            app: app(state),
+            mail,
+            pin,
+        }
+    }
+
     async fn call(
         &self,
         method: Method,
@@ -1111,4 +1124,158 @@ async fn body_limits_allow_big_vault_uploads_only_where_needed() {
         )
         .await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn every_client_has_a_request_budget() {
+    let mut cfg = Config::default();
+    cfg.limits.api_ip = amanfold_server::limits::Rule::new(5, 60);
+    let s = Srv::with(cfg);
+    for _ in 0..5 {
+        let (st, _) = s.call(Method::GET, "/v1/server", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, r) = s.call(Method::GET, "/v1/server", None, None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r["error"], "rate_limited");
+}
+
+#[tokio::test]
+async fn each_device_has_its_own_request_budget() {
+    let mut cfg = Config::default();
+    cfg.limits.api_token = amanfold_server::limits::Rule::new(3, 60);
+    let s = Srv::with(cfg);
+    let d = signup(&s, "budget@example.com").await.device;
+    for _ in 0..3 {
+        let (st, _) = s.get("/v1/vaults", &d.token).await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let (st, _) = s.get("/v1/vaults", &d.token).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    // Requests without that token are not affected.
+    let (st, _) = s.call(Method::GET, "/v1/server", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn storage_quota_counts_every_vault_the_account_owns() {
+    let cfg = Config {
+        max_account_bytes: 1_500_000,
+        ..Config::default()
+    };
+    let s = Srv::with(cfg);
+    let d = signup(&s, "quota@example.com").await.device;
+    let note = "x".repeat(600_000);
+    let (_, v1) = create_vault(&s, &d).await;
+    let r = v1
+        .create_item(
+            ItemKind::SecureNote,
+            vec![f("title", "a"), f("notes", &note)],
+        )
+        .unwrap()
+        .record;
+    let (st, _) = commit(&s, &d, &v1, vec![r]).await;
+    assert_eq!(st, StatusCode::OK);
+    // A second vault cannot be used to get around the account's quota.
+    let (_, v2) = create_vault(&s, &d).await;
+    let recs: Vec<Vec<u8>> = (0..2)
+        .map(|i| {
+            v2.create_item(
+                ItemKind::SecureNote,
+                vec![f("title", &format!("b{i}")), f("notes", &note)],
+            )
+            .unwrap()
+            .record
+        })
+        .collect();
+    let (st, r) = commit(&s, &d, &v2, recs).await;
+    assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{r}");
+    assert_eq!(r["message"], "account storage limit reached");
+    // Nothing was stored: the vault is still empty and usable.
+    let (st, r) = s.get(&format!("/v1/vaults/{}", v2.id()), &d.token).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(r["seq"], 0);
+}
+
+#[tokio::test]
+async fn upload_volume_is_budgeted_per_account() {
+    let mut cfg = Config::default();
+    cfg.limits.upload_mib_account = amanfold_server::limits::Rule::new(3, 3600);
+    let s = Srv::with(cfg);
+    let d = signup(&s, "volume@example.com").await.device;
+    let (_, v) = create_vault(&s, &d).await;
+    let note = "x".repeat(900_000);
+    let mut ok = 0;
+    let mut limited = false;
+    for i in 0..6 {
+        let r = v
+            .create_item(
+                ItemKind::SecureNote,
+                vec![f("title", &format!("n{i}")), f("notes", &note)],
+            )
+            .unwrap()
+            .record;
+        let (st, _) = commit(&s, &d, &v, vec![r]).await;
+        match st {
+            StatusCode::OK => ok += 1,
+            StatusCode::TOO_MANY_REQUESTS => {
+                limited = true;
+                break;
+            }
+            other => panic!("{other}"),
+        }
+    }
+    assert!(limited && (1..=3).contains(&ok), "ok {ok}");
+}
+
+#[tokio::test]
+async fn reads_see_every_committed_write_on_a_database_file() {
+    let dir = std::env::temp_dir().join(format!("amanfold-flow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("readers.db");
+    let s = Srv::on_disk(path.to_str().unwrap());
+    let up = signup(&s, "disk@example.com").await;
+    let d = up.device;
+    let (id, v) = create_vault(&s, &d).await;
+    // Each write is visible to the very next read, whichever connection serves it.
+    for i in 0..10 {
+        let r = v
+            .create_item(ItemKind::Login, vec![f("title", &format!("t{i}"))])
+            .unwrap()
+            .record;
+        let (st, r) = commit(&s, &d, &v, vec![r]).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+        let (st, r) = s
+            .get(&format!("/v1/vaults/{id}/sync?since={i}"), &d.token)
+            .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(r["seq"], i + 1);
+        assert_eq!(r["records"].as_array().unwrap().len(), 1);
+    }
+    // Up to date: no records, the manifest still comes back.
+    let (_, r) = s
+        .get(&format!("/v1/vaults/{id}/sync?since=10"), &d.token)
+        .await;
+    assert!(r["records"].as_array().unwrap().is_empty());
+    assert!(r["manifest"].is_string());
+    // A second device logs in and sees everything.
+    let d2 = login(&s, "disk@example.com", &up.secret_key).await;
+    let me = d.account.public_keys();
+    let v2 = open_vault(&s, &d2, &id, &me).await;
+    sync(&s, &d2, &v2, std::slice::from_ref(&me)).await.unwrap();
+    assert_eq!(titles(&v2).len(), 10);
+    // Signing out works at once, even though sessions are read from a reader.
+    let (st, _) = s
+        .call(
+            Method::DELETE,
+            "/v1/sessions/current",
+            Some(&d2.token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = s.get("/v1/vaults", &d2.token).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }

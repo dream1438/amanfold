@@ -327,6 +327,30 @@ log, and *replaces* `X-Forwarded-For` with the real client address (the
 server trusts the rightmost address, so appending would let clients pick
 their own rate-limit identity). nginx sees IPv6 clients directly.
 
+### Keeping the other sites safe
+
+Amanfold is capped so it can never take the machine from the other sites
+(TERMINAL) however much traffic it gets:
+
+* **CPU and memory ceilings** (`deploy/.env`): `AMANFOLD_CPUS` (default 1)
+  and `AMANFOLD_MEM` (default 1g, no swap). Keep them well below the VPS's
+  size. Amanfold also gets a lower CPU share than other containers when the
+  machine is busy, and the kernel's out-of-memory killer picks Amanfold's
+  containers before anything else. Backups are capped at half a CPU and
+  768 MB, at the lowest priority.
+* **Load shedding.** Past `AMANFOLD_MAX_IN_FLIGHT` requests the server
+  answers "busy" at once instead of queueing, so overload costs almost
+  nothing.
+* **nginx limits** (in `nginx/amanfold.conf`, all named `amanfold_*` so they
+  cannot clash with TERMINAL's): 20 requests a second per address with
+  bursts of 80, 2 a second (bursts of 20) on sign-in, sign-up, recovery and
+  the waitlist, 40 connections per address, and timeouts for slow clients.
+  Requests over the limit get `429` from nginx and never reach the server.
+* **Disk**: 40 MiB per vault and 256 MiB per account, plus 512 MiB of
+  uploads per account per hour.
+* Port `127.0.0.1:8080` must be free on the host; check with
+  `sudo ss -ltnp | grep 8080` before the first start.
+
 Trade-off: anything that compromises another site on the same machine
 reaches the Amanfold server too. Vaults stay end-to-end encrypted, but the
 server could be taken offline or its key stolen to impersonate it. Move

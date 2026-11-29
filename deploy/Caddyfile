@@ -8,6 +8,17 @@
 	log default {
 		exclude http.log.error
 	}
+	# Slow or stalled clients are cut off instead of holding connections.
+	# The sync server adds its own request budgets and load shedding.
+	servers {
+		timeouts {
+			read_header 15s
+			read_body 120s
+			write 130s
+			idle 60s
+		}
+		max_header_size 16KB
+	}
 }
 
 (security_headers) {

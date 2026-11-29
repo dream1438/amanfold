@@ -38,6 +38,12 @@ pub enum ApiError {
     /// Too many attempts; try later.
     #[error("too many requests")]
     RateLimited,
+    /// The server is at capacity; retry shortly (sent with `Retry-After`).
+    #[error("busy")]
+    Busy,
+    /// The request took too long and was abandoned.
+    #[error("timeout")]
+    Timeout,
     /// Over a size limit or storage quota.
     #[error("too large: {0}")]
     TooLarge(&'static str),
@@ -58,6 +64,8 @@ impl ApiError {
             Self::Exists(_) => (StatusCode::CONFLICT, "exists"),
             Self::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
             Self::TooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "busy"),
+            Self::Timeout => (StatusCode::SERVICE_UNAVAILABLE, "timeout"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
     }
@@ -77,7 +85,14 @@ impl IntoResponse for ApiError {
             }
             _ => json!({ "error": code }),
         };
-        (status, Json(body)).into_response()
+        let mut resp = (status, Json(body)).into_response();
+        if matches!(self, Self::Busy | Self::Timeout) {
+            resp.headers_mut().insert(
+                axum::http::header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("2"),
+            );
+        }
+        resp
     }
 }
 

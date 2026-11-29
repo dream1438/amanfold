@@ -27,7 +27,10 @@
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -36,6 +39,7 @@ use axum::{
     Router,
     extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts},
     http::{HeaderValue, Method, header, request::Parts},
+    middleware,
     routing::{delete, get, post, put},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -55,6 +59,7 @@ pub mod limits;
 pub mod mail;
 pub mod sharing;
 pub mod store;
+pub mod traffic;
 pub mod vaults;
 pub mod waitlist;
 pub mod wire;
@@ -76,10 +81,20 @@ pub struct Config {
     pub session_idle_secs: u64,
     /// A session expires this long after login regardless of use (seconds).
     pub session_max_secs: u64,
-    /// Storage limit per vault (bytes of encrypted records).
+    /// Storage limit per vault (bytes of encrypted records). Key rotation
+    /// uploads the whole vault in one request, base64 inside JSON (4/3 of
+    /// the size), so this must stay well under 3/4 of `max_body_bytes`.
     pub max_vault_bytes: u64,
+    /// Storage limit per account: all vaults it owns together.
+    pub max_account_bytes: u64,
     /// Largest request body (bytes). Key rotation uploads the whole vault.
     pub max_body_bytes: usize,
+    /// Requests handled at once; more are refused with `503 busy` at once.
+    pub max_in_flight: usize,
+    /// Longest a request may take, including reading its body (seconds).
+    pub request_timeout_secs: u64,
+    /// Read-only database connections used beside the one writer.
+    pub db_readers: usize,
     /// Rate limits.
     pub limits: Limits,
     /// The public website, for links in waitlist emails.
@@ -96,8 +111,12 @@ impl Default for Config {
             trust_proxy: false,
             session_idle_secs: 30 * 86_400,
             session_max_secs: 180 * 86_400,
-            max_vault_bytes: 512 * 1024 * 1024,
+            max_vault_bytes: 40 * 1024 * 1024,
+            max_account_bytes: 256 * 1024 * 1024,
             max_body_bytes: 64 * 1024 * 1024,
+            max_in_flight: 256,
+            request_timeout_secs: 120,
+            db_readers: 4,
             limits: Limits::default(),
             site_url: "https://amanfold.com".into(),
             allowed_origins: Vec::new(),
@@ -175,6 +194,9 @@ pub struct AppState {
     pub(crate) cfg: Config,
     pub(crate) secrets: Secrets,
     db: Arc<Mutex<Connection>>,
+    readers: Vec<Arc<Mutex<Connection>>>,
+    next_reader: AtomicUsize,
+    pub(crate) gate: traffic::Gate,
     pub(crate) logins: Mutex<HashMap<Uuid, PendingLogin>>,
     pub(crate) challenges: Mutex<HashMap<[u8; 32], PendingChallenge>>,
     pub(crate) limiter: RateLimiter,
@@ -182,22 +204,93 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// New state over an open database.
+    /// New state over an open database. Every query uses this one
+    /// connection; [`AppState::open`] adds read-only connections so reads
+    /// run in parallel.
     pub fn new(
         cfg: Config,
         secrets: Secrets,
         db: Connection,
         mailer: Arc<dyn Mailer>,
     ) -> Arc<Self> {
+        Self::with_readers(cfg, secrets, db, Vec::new(), mailer)
+    }
+
+    fn with_readers(
+        cfg: Config,
+        secrets: Secrets,
+        db: Connection,
+        readers: Vec<Connection>,
+        mailer: Arc<dyn Mailer>,
+    ) -> Arc<Self> {
+        let gate = traffic::Gate::new(
+            cfg.max_in_flight,
+            std::time::Duration::from_secs(cfg.request_timeout_secs),
+        );
         Arc::new(Self {
             cfg,
             secrets,
             db: Arc::new(Mutex::new(db)),
+            readers: readers
+                .into_iter()
+                .map(|c| Arc::new(Mutex::new(c)))
+                .collect(),
+            next_reader: AtomicUsize::new(0),
+            gate,
             logins: Mutex::new(HashMap::new()),
             challenges: Mutex::new(HashMap::new()),
             limiter: RateLimiter::default(),
             mailer,
         })
+    }
+
+    /// New state over the database file at `path`.
+    pub fn open(
+        cfg: Config,
+        secrets: Secrets,
+        path: &str,
+        mailer: Arc<dyn Mailer>,
+    ) -> rusqlite::Result<Arc<Self>> {
+        let db = store::open(path)?;
+        let readers = if path == ":memory:" {
+            // Each in-memory connection would be its own empty database.
+            Vec::new()
+        } else {
+            (0..cfg.db_readers)
+                .map(|_| store::open_reader(path))
+                .collect::<rusqlite::Result<_>>()?
+        };
+        Ok(Self::with_readers(cfg, secrets, db, readers, mailer))
+    }
+
+    /// Run a read-only `f` off the async threads, on one of the reader
+    /// connections (or the writer when there are none). Readers see the
+    /// last committed state and never wait for a write in progress.
+    pub(crate) async fn read<T, F>(&self, f: F) -> ApiResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> ApiResult<T> + Send + 'static,
+    {
+        if self.readers.is_empty() {
+            return self.db(move |c| f(c)).await;
+        }
+        let n = self.readers.len();
+        let start = self.next_reader.fetch_add(1, Ordering::Relaxed);
+        let readers: Vec<_> = (0..n)
+            .map(|i| self.readers[(start + i) % n].clone())
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            // Take the first idle connection; wait on ours if all are busy.
+            for r in &readers {
+                if let Ok(c) = r.try_lock() {
+                    return f(&c);
+                }
+            }
+            let c = readers[0].lock().unwrap_or_else(|e| e.into_inner());
+            f(&c)
+        })
+        .await
+        .map_err(|e| ApiError::Internal(format!("db task: {e}")))?
     }
 
     /// Run `f` on the database off the async threads.
@@ -305,6 +398,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            traffic::admit,
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -335,35 +432,50 @@ impl FromRequestParts<Arc<AppState>> for Authed {
             .filter(|t| t.len() == 32)
             .ok_or(ApiError::Unauthorized)?;
         let hash = token_hash(&token);
-        let cfg = state.cfg.clone();
-        state
-            .db(move |c| {
-                let now = now_secs();
-                let row: Option<(Vec<u8>, Vec<u8>, i64, i64)> = c
-                    .query_row(
-                        "SELECT id, account_id, created_at, last_used FROM sessions WHERE token_hash = ?1",
-                        params![hash],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()?;
-                let (sid, aid, created, used) = row.ok_or(ApiError::Unauthorized)?;
-                let (created, used) = (created as u64, used as u64);
-                if now >= created + cfg.session_max_secs || now >= used + cfg.session_idle_secs {
+        // Every authenticated request looks its session up, so this runs on
+        // a reader; the writer is needed only to expire a session or to
+        // record use (at most once a minute per session).
+        let row: Option<(Vec<u8>, Vec<u8>, i64, i64)> = state
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT id, account_id, created_at, last_used FROM sessions WHERE token_hash = ?1",
+                    params![hash],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
+            })
+            .await?;
+        let (sid, aid, created, used) = row.ok_or(ApiError::Unauthorized)?;
+        let (created, used) = (created as u64, used as u64);
+        let now = now_secs();
+        let cfg = &state.cfg;
+        if now >= created + cfg.session_max_secs || now >= used + cfg.session_idle_secs {
+            state
+                .db(move |c| {
                     c.execute("DELETE FROM sessions WHERE id = ?1", params![sid])?;
-                    return Err(ApiError::Unauthorized);
-                }
-                if now > used + 60 {
+                    Ok(())
+                })
+                .await?;
+            return Err(ApiError::Unauthorized);
+        }
+        let authed = Authed {
+            account_id: store::uuid_col(aid),
+            session_id: store::uuid_col(sid.clone()),
+        };
+        if now > used + 60 {
+            // A session revoked meanwhile stays revoked: this only touches
+            // a row that still exists.
+            state
+                .db(move |c| {
                     c.execute(
                         "UPDATE sessions SET last_used = ?1 WHERE id = ?2",
                         params![now as i64, sid],
                     )?;
-                }
-                Ok(Authed {
-                    account_id: store::uuid_col(aid),
-                    session_id: store::uuid_col(sid),
+                    Ok(())
                 })
-            })
-            .await
+                .await?;
+        }
+        Ok(authed)
     }
 }
 
