@@ -1113,6 +1113,132 @@ async fn body_limits_allow_big_vault_uploads_only_where_needed() {
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
+/// Invite `who` to the owner's vault as a writer and accept; with `grant`,
+/// also share the key so they become an active member.
+async fn join_vault(s: &Srv, owner: &Device, v: &Arc<LocalVault>, who: &Device, grant: bool) {
+    let vid = v.id();
+    let (st, r) = s
+        .post(
+            &format!("/v1/vaults/{vid}/invites"),
+            Some(&owner.token),
+            json!({ "email": who.email, "role": "writer" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    let (_, inv) = s.get("/v1/invites", &who.token).await;
+    let id = inv["invites"][0]["invite_id"].as_str().unwrap().to_string();
+    let (st, _) = s
+        .post(
+            &format!("/v1/invites/{id}/accept"),
+            Some(&who.token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    if grant {
+        let g = owner
+            .account
+            .grant_vault(v.clone(), who.account.public_keys())
+            .unwrap();
+        let (st, _) = s
+            .call(
+                Method::PUT,
+                &format!(
+                    "/v1/vaults/{vid}/members/{}/grant",
+                    who.account.account_id()
+                ),
+                Some(&owner.token),
+                Some(json!({ "grant": b64(&g) })),
+            )
+            .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+    }
+}
+
+async fn delete_account(s: &Srv, d: &Device) {
+    let (ch, sig) = sign(s, d, "delete-account").await;
+    let (st, _) = s
+        .post(
+            "/v1/account/delete",
+            Some(&d.token),
+            json!({ "challenge": b64(&ch), "signature": b64(&sig) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn deleting_a_member_account_asks_for_rotation_only_if_they_held_the_key() {
+    let s = Srv::new();
+    let owner = signup(&s, "o@example.com").await.device;
+    let pending = signup(&s, "p@example.com").await.device;
+    let active = signup(&s, "a@example.com").await.device;
+    let (vid, v) = create_vault(&s, &owner).await;
+    join_vault(&s, &owner, &v, &pending, false).await;
+    join_vault(&s, &owner, &v, &active, true).await;
+    // Never had the key: nothing to rotate.
+    delete_account(&s, &pending).await;
+    assert_eq!(
+        s.get(&format!("/v1/vaults/{vid}"), &owner.token).await.1["needs_rotation"],
+        json!(false)
+    );
+    // Had the key: rotate.
+    delete_account(&s, &active).await;
+    assert_eq!(
+        s.get(&format!("/v1/vaults/{vid}"), &owner.token).await.1["needs_rotation"],
+        json!(true)
+    );
+    let (_, ms) = s
+        .get(&format!("/v1/vaults/{vid}/members"), &owner.token)
+        .await;
+    assert_eq!(ms["members"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn invitations_lapse_when_their_sender_leaves_the_vault() {
+    let s = Srv::new();
+    let owner = signup(&s, "o@example.com").await.device;
+    let manager = signup(&s, "m@example.com").await.device;
+    let guest = signup(&s, "g@example.com").await.device;
+    let (vid, v) = create_vault(&s, &owner).await;
+    join_vault(&s, &owner, &v, &manager, true).await;
+    let (st, _) = s
+        .call(
+            Method::PUT,
+            &format!(
+                "/v1/vaults/{vid}/members/{}/role",
+                manager.account.account_id()
+            ),
+            Some(&owner.token),
+            Some(json!({ "role": "manager" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/invites"),
+            Some(&manager.token),
+            json!({ "email": guest.email, "role": "reader" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, inv) = s.get("/v1/invites", &guest.token).await;
+    assert_eq!(inv["invites"].as_array().unwrap().len(), 1);
+
+    // The manager is removed: their open invitation goes with them.
+    let (st, _) = s
+        .call(
+            Method::DELETE,
+            &format!("/v1/vaults/{vid}/members/{}", manager.account.account_id()),
+            Some(&owner.token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, inv) = s.get("/v1/invites", &guest.token).await;
+    assert_eq!(inv["invites"].as_array().unwrap().len(), 0);
+}
+
 #[tokio::test]
 async fn unverified_members_cannot_remove_others_or_list_the_roster() {
     let s = Srv::new();

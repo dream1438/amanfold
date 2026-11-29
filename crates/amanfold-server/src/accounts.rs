@@ -811,16 +811,17 @@ pub async fn delete_account(
             params![id.as_bytes()],
             |r| r.get(0),
         )?;
-        // Leaving shared vaults owned by others means their key must rotate.
+        // Leaving shared vaults owned by others means their key must rotate
+        // (only where this account held the key, as in `remove_member`).
         tx.execute(
             "UPDATE vaults SET needs_rotation = 1 WHERE owner_id != ?1 AND id IN
-             (SELECT vault_id FROM members WHERE account_id = ?1)",
+             (SELECT vault_id FROM members WHERE account_id = ?1 AND active = 1)",
             params![id.as_bytes()],
         )?;
         tx.execute("DELETE FROM email_codes WHERE email = ?1", params![email])?;
         tx.execute("DELETE FROM invites WHERE email = ?1", params![email])?;
         // Cascades: sessions, owned vaults (records, members, grants, invites),
-        // memberships and grants elsewhere.
+        // memberships elsewhere and, through them, grants and sent invitations.
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_bytes()])?;
         tx.commit()?;
         Ok(())

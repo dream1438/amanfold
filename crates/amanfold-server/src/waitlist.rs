@@ -86,7 +86,7 @@ fn email_hash(email: &str) -> Vec<u8> {
 }
 
 /// Delete expired unconfirmed entries and old mail records. Runs hourly
-/// (see [`spawn_purge`]) and before every join.
+/// (see [`crate::spawn_purge`]) and before every join.
 pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     let now = now_secs() as i64;
     c.execute(
@@ -98,48 +98,6 @@ pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         params![now - MAIL_MEMORY as i64],
     )?;
     Ok(())
-}
-
-/// Delete expired sign-up and recovery codes, invitations and sessions.
-/// They are refused once expired anyway, but each code or invitation row
-/// holds someone's email address (possibly a person who never signed up),
-/// so it should not be kept longer than it is useful.
-pub fn purge_expired(
-    c: &rusqlite::Connection,
-    session_idle_secs: u64,
-    session_max_secs: u64,
-) -> rusqlite::Result<()> {
-    let now = now_secs() as i64;
-    c.execute(
-        "DELETE FROM email_codes WHERE expires_at <= ?1",
-        params![now],
-    )?;
-    c.execute("DELETE FROM invites WHERE expires_at <= ?1", params![now])?;
-    c.execute(
-        "DELETE FROM sessions WHERE last_used <= ?1 OR created_at <= ?2",
-        params![
-            now.saturating_sub(session_idle_secs as i64),
-            now.saturating_sub(session_max_secs as i64)
-        ],
-    )?;
-    Ok(())
-}
-
-/// Run [`purge`] and [`purge_expired`] every hour for as long as the server runs.
-pub fn spawn_purge(st: Arc<AppState>) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-        loop {
-            tick.tick().await;
-            if let Err(e) = st.db(|c| Ok(purge(c)?)).await {
-                tracing::error!(error = %e, "waitlist purge failed");
-            }
-            let (idle, max) = (st.cfg.session_idle_secs, st.cfg.session_max_secs);
-            if let Err(e) = st.db(move |c| Ok(purge_expired(c, idle, max)?)).await {
-                tracing::error!(error = %e, "expired rows purge failed");
-            }
-        }
-    });
 }
 
 /// `POST /v1/waitlist {email, lang?, plan?}` → `202 {}` always (after a

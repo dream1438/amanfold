@@ -453,7 +453,7 @@ Fixed in this change:
 | S16 | **Website**: error pages served without the site CSP (Caddy); no rules against AI training crawlers. | Low | CSP on error pages; `robots.txt` disallows training-only crawlers (search and answer engines still allowed). |
 | S17 | **Waitlist and mail abuse**: the global waitlist budget was spent by requests that sent nothing; invitations had no per-recipient limit; the waitlist shared the sign-up per-address budget. | Low | Budget counted only for mail sent; per-recipient invite limit; separate `waitlist-ip` key. |
 | S18 | **CSV formula injection** in the waitlist export (`=cmd|...@x.com`). | Low | Cells starting with `= + - @` and similar are prefixed with `'`. |
-| S19 | **Log mailer chosen automatically** when email verification was off, writing codes and links to the log. Expired codes, invitations and sessions (with emails) were kept forever. | Low | Log mailer only with `AMANFOLD_DEV=1`; hourly purge of expired rows. |
+| S19 | **Log mailer chosen automatically** when email verification was off, writing codes and links to the log. Expired codes, invitations and sessions (with emails) were kept forever. | Low | Log mailer only with `AMANFOLD_DEV=1`; hourly purge of expired rows (the purge itself landed in PR #16). |
 | S20 | RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). | Low (not reachable) | Only compiled in with nightly; builds refuse nightly (PR #17). |
 
 Open:
