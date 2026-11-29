@@ -1,5 +1,6 @@
 import AmanfoldKit
 import SwiftUI
+import UIKit
 
 @main
 struct AmanfoldApp: App {
@@ -8,10 +9,23 @@ struct AmanfoldApp: App {
     @AppStorage("autoLock", store: Shared.defaults) private var autoLockMinutes = 5
     @State private var backgroundSince: Date?
 
+    init() {
+        // Navigation titles in the brand display face; everything else picks
+        // up Amanfold Sans from the environment font set below.
+        let bar = UINavigationBar.appearance()
+        if let large = BrandFont.ui(BrandFont.display, .largeTitle, size: 34) {
+            bar.largeTitleTextAttributes = [.font: large]
+        }
+        if let title = BrandFont.ui(BrandFont.display, .headline, size: 17) {
+            bar.titleTextAttributes = [.font: title]
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .font(.af(.body))
                 .tint(Brand.primary)
                 // Nothing readable in the app switcher.
                 .overlay {

@@ -8,9 +8,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.amanfold.app.R
 
 // Brand palette (brand/tokens/tokens.json; dark values match its dark theme). Amber is the one highlight per
 // screen; nothing else uses it.
@@ -85,18 +87,49 @@ private val dark = darkColorScheme(
     onErrorContainer = Color(0xFFFBD3CE),
 )
 
+// Brand typefaces, built by brand/tools/app_fonts.py (SIL OFL, see
+// assets/licenses/fonts-OFL.txt). Each file holds Latin and Arabic.
+// Only two weights ship, so Medium and Bold map to SemiBold.
+val AmanfoldSans = FontFamily(
+    Font(R.font.amanfold_sans_regular, FontWeight.Normal),
+    Font(R.font.amanfold_sans_semibold, FontWeight.Medium),
+    Font(R.font.amanfold_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.amanfold_sans_semibold, FontWeight.Bold),
+)
+val AmanfoldDisplay = FontFamily(Font(R.font.amanfold_display_semibold, FontWeight.SemiBold))
+val AmanfoldMono = FontFamily(Font(R.font.amanfold_mono_regular, FontWeight.Normal))
+
 /** Passwords, codes and the Secret Key: monospaced, so 0/O and 1/l differ. */
-val SecretText = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, letterSpacing = 0.5.sp)
+val SecretText = TextStyle(fontFamily = AmanfoldMono, fontSize = 16.sp, letterSpacing = 0.5.sp)
+
+private fun TextStyle.display() = copy(fontFamily = AmanfoldDisplay, fontWeight = FontWeight.SemiBold)
+private fun TextStyle.sans() = copy(fontFamily = AmanfoldSans)
+
+private val brandTypography = Typography().run {
+    Typography(
+        displayLarge = displayLarge.display(),
+        displayMedium = displayMedium.display(),
+        displaySmall = displaySmall.display(),
+        headlineLarge = headlineLarge.display(),
+        headlineMedium = headlineMedium.display(),
+        headlineSmall = headlineSmall.display(),
+        titleLarge = titleLarge.display(),
+        titleMedium = titleMedium.sans(),
+        titleSmall = titleSmall.sans(),
+        bodyLarge = bodyLarge.sans(),
+        bodyMedium = bodyMedium.sans(),
+        bodySmall = bodySmall.sans(),
+        labelLarge = labelLarge.sans(),
+        labelMedium = labelMedium.sans(),
+        labelSmall = labelSmall.sans(),
+    )
+}
 
 @Composable
 fun AmanfoldTheme(content: @Composable () -> Unit) {
-    val base = Typography()
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) dark else light,
-        typography = base.copy(
-            headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-            titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        ),
+        typography = brandTypography,
         content = content,
     )
 }
