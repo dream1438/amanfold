@@ -1,4 +1,4 @@
 User-agent: *
-Disallow: /beta/
-Disallow: /ar/beta/
+Allow: /
+
 Sitemap: https://amanfold.com/sitemap.xml

@@ -12,7 +12,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Brand palette (brand/tokens/tokens.json). Amber is the one highlight per
+// Brand palette (brand/tokens/tokens.json; dark values match its dark theme). Amber is the one highlight per
 // screen; nothing else uses it.
 object Brand {
     val Green = Color(0xFF0B6E4F)
@@ -29,8 +29,8 @@ object Brand {
     val Muted = Color(0xFF55655F)
     val Border = Color(0xFFDDE3DE)
     val Night = Color(0xFF081410)
-    val NightSurface = Color(0xFF0C1F1A)
-    val NightBorder = Color(0xFF1F302A)
+    val NightSurface = Color(0xFF0F231D)
+    val NightBorder = Color(0xFF1E3A31)
 }
 
 private val light = lightColorScheme(
@@ -70,13 +70,13 @@ private val dark = darkColorScheme(
     tertiary = Color(0xFFF7C768),
     onTertiary = Brand.Ink,
     background = Brand.Night,
-    onBackground = Color(0xFFEAEEEA),
+    onBackground = Color(0xFFEAF2EE),
     surface = Brand.NightSurface,
-    onSurface = Color(0xFFEAEEEA),
+    onSurface = Color(0xFFEAF2EE),
     surfaceVariant = Color(0xFF1F302A),
-    onSurfaceVariant = Color(0xFF93A29B),
+    onSurfaceVariant = Color(0xFFA3B5AE),
     surfaceContainer = Brand.NightSurface,
-    surfaceContainerHigh = Color(0xFF13261F),
+    surfaceContainerHigh = Color(0xFF142C25),
     outline = Color(0xFF3A4A44),
     outlineVariant = Brand.NightBorder,
     error = Brand.DangerDark,
