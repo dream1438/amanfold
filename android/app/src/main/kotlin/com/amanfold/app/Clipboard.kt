@@ -54,7 +54,7 @@ object Clipboard {
             // only if we copied in the last two minutes, so a later copy
             // in another app is most likely not wiped.
             val recent = android.os.SystemClock.elapsedRealtime() - copiedAt < 120_000
-            if ((now == null && recent) || (now.description.label == "Amanfold" && text?.hashCode() == h)) {
+            if ((now == null && recent) || (now != null && now.description.label == "Amanfold" && text?.hashCode() == h)) {
                 cm.clearPrimaryClip()
             }
         }
