@@ -3,6 +3,13 @@ package com.amanfold.app.ui
 import android.content.Context
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.print.PrintDocumentAdapter.WriteResultCallback
+import android.print.PrintDocumentAdapter.LayoutResultCallback
+import android.print.PrintDocumentAdapter
+import android.print.PageRange
+import android.os.ParcelFileDescriptor
+import android.os.CancellationSignal
+import android.os.Bundle
 import android.text.Html
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -79,8 +86,10 @@ fun CreateAccountScreen(onBack: () -> Unit, onCreated: (RecoveryKit) -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var needsCode by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var pw by rememberSaveable { mutableStateOf("") }
-    var pw2 by rememberSaveable { mutableStateOf("") }
+    // Not saveable: secrets must not go into the saved-instance Bundle,
+    // which the system keeps outside the vault and past auto-lock.
+    var pw by remember { mutableStateOf("") }
+    var pw2 by remember { mutableStateOf("") }
     var understood by rememberSaveable { mutableStateOf(false) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -158,8 +167,10 @@ fun SignInScreen(onBack: () -> Unit, onForgot: () -> Unit) {
     val scope = rememberCoroutineScope()
     var server by rememberSaveable { mutableStateOf(app.prefs.server) }
     var email by rememberSaveable { mutableStateOf("") }
-    var pw by rememberSaveable { mutableStateOf("") }
-    var secretKey by rememberSaveable { mutableStateOf("") }
+    // Not saveable: secrets must not go into the saved-instance Bundle,
+    // which the system keeps outside the vault and past auto-lock.
+    var pw by remember { mutableStateOf("") }
+    var secretKey by remember { mutableStateOf("") }
     var busy by rememberSaveable { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
 
@@ -172,7 +183,7 @@ fun SignInScreen(onBack: () -> Unit, onForgot: () -> Unit) {
             { secretKey = it },
             stringResource(R.string.secret_key),
             supporting = stringResource(R.string.secret_key_hint),
-            keyboard = KeyboardType.Ascii,
+            keyboard = KeyboardType.Password,
         )
         failure?.let { Banner(errorText(it), danger = true) }
         BusyButton(stringResource(R.string.sign_in), busy, enabled = email.contains('@') && pw.isNotEmpty() && secretKey.isNotBlank()) {
@@ -201,10 +212,12 @@ fun RecoverScreen(onBack: () -> Unit) {
     var email by rememberSaveable { mutableStateOf("") }
     var needsCode by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var code by rememberSaveable { mutableStateOf("") }
-    var words by rememberSaveable { mutableStateOf("") }
-    var secretKey by rememberSaveable { mutableStateOf("") }
-    var pw by rememberSaveable { mutableStateOf("") }
-    var pw2 by rememberSaveable { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
+    var secretKey by remember { mutableStateOf("") }
+    // Not saveable: secrets must not go into the saved-instance Bundle,
+    // which the system keeps outside the vault and past auto-lock.
+    var pw by remember { mutableStateOf("") }
+    var pw2 by remember { mutableStateOf("") }
     var busy by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
@@ -234,8 +247,9 @@ fun RecoverScreen(onBack: () -> Unit) {
                 Text(stringResource(R.string.code_sent, email), style = MaterialTheme.typography.bodyMedium)
                 Field(code, { code = it.filter(Char::isDigit).take(8) }, stringResource(R.string.email_code), keyboard = KeyboardType.NumberPassword)
             }
-            Field(words, { words = it }, stringResource(R.string.recovery_words), singleLine = false, minLines = 3, style = SecretText)
-            SecretField(secretKey, { secretKey = it }, stringResource(R.string.secret_key), keyboard = KeyboardType.Ascii)
+            // Password keyboard: no learning, suggestions or cloud dictionary.
+            Field(words, { words = it }, stringResource(R.string.recovery_words), keyboard = KeyboardType.Password, autoCorrect = false, singleLine = false, minLines = 3, style = SecretText)
+            SecretField(secretKey, { secretKey = it }, stringResource(R.string.secret_key), keyboard = KeyboardType.Password)
             SecretField(pw, { pw = it }, stringResource(R.string.new_master_password), supporting = stringResource(R.string.password_hint))
             SecretField(pw2, { pw2 = it }, stringResource(R.string.confirm_password))
             error?.let { Banner(it, danger = true) }
@@ -331,7 +345,29 @@ private fun printKit(ctx: Context, kit: RecoveryKit, title: String, warn: String
     web.webViewClient = object : WebViewClient() {
         override fun onPageFinished(view: WebView, url: String?) {
             val pm = ctx.getSystemService(PrintManager::class.java)
-            pm.print(title, view.createPrintDocumentAdapter(title), PrintAttributes.Builder().build())
+            val inner = view.createPrintDocumentAdapter(title)
+            // Forget the page (Secret Key, recovery words) as soon as the
+            // print job is done, instead of keeping it in memory.
+            val adapter = object : PrintDocumentAdapter() {
+                override fun onStart() = inner.onStart()
+                override fun onLayout(
+                    old: PrintAttributes?, new: PrintAttributes, cancel: CancellationSignal?,
+                    cb: LayoutResultCallback, extras: Bundle?,
+                ) = inner.onLayout(old, new, cancel, cb, extras)
+                override fun onWrite(
+                    pages: Array<out PageRange>, dest: ParcelFileDescriptor,
+                    cancel: CancellationSignal?, cb: WriteResultCallback,
+                ) = inner.onWrite(pages, dest, cancel, cb)
+                override fun onFinish() {
+                    inner.onFinish()
+                    view.post {
+                        view.loadUrl("about:blank")
+                        view.destroy()
+                        if (printing === view) printing = null
+                    }
+                }
+            }
+            pm.print(title, adapter, PrintAttributes.Builder().build())
         }
     }
     web.settings.javaScriptEnabled = false

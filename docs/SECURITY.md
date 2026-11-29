@@ -406,12 +406,65 @@ Open, need design work (tracked with O2/O11/O17):
 | # | Issue | Severity | Plan |
 | --- | --- | --- | --- |
 | R11 | **Rotation trust.** `rekey`/`accept_rotation` accept any higher epoch from any member's signature, so a member, with a misbehaving server, can pre-plant a far-future key and keep reading after removal. | Medium (shared vaults) | Accept rotations only from the owner or verified managers (signed membership log, O11/O17); bound epoch jumps by the signed manifest. |
-| R12 | **Future timestamps pin fields**: merge trusts remote HLC timestamps, so a member (or a badly wrong clock) can make a field or the trash flag win forever, even after removal. | Medium (shared vaults) | Reject or clamp remote timestamps beyond the drift limit when merging; local edits always order after the stored version. |
-| R13 | **One bad record blocks sync** for every member (for example an item id reused with another kind). | Medium (availability) | Validate all records before applying; quarantine unmergeable records instead of failing the sync. |
+| ~~R12~~ | **Fixed 2026-11-29 (S1).** Future timestamps pin fields: merge trusts remote HLC timestamps, so a member (or a badly wrong clock) can make a field or the trash flag win forever, even after removal. | Medium (shared vaults) | Reject or clamp remote timestamps beyond the drift limit when merging; local edits always order after the stored version. |
+| ~~R13~~ | **Fixed 2026-11-29 (S2).** One bad record blocks sync for every member (for example an item id reused with another kind). | Medium (availability) | Validate all records before applying; quarantine unmergeable records instead of failing the sync. |
 | R14 | **Manifests do not prove the signer holds the current vault key.** | Low | MAC the manifest body with a key derived from the vault key. |
 | R16 | **Phishing check misses brand-in-subdomain** (`paypal.com.evil.io`) before "fill anyway". | Low | Check every label and full-host skeletons; stronger confirmation. |
 | R17 | **Server load**: one database lock held while parsing large commits; `sync` from zero builds the whole vault in memory; no per-account storage quota. Targeted login lock-out through the per-email limit at login start. | Low | Parse before locking, page `sync`, quotas; count only failed logins per email. |
 | R18 | **Copied secrets are rarely cleared** (only if the popup stays open 30 s). Card frame confirmation is bound only to the frame id. | Low | Clear from the background (offscreen document); bind confirmation to the document. |
+
+## Security and data-leak review (2026-11-29)
+
+A second internal review, by three independent reviewers (sync server API;
+extension and website; Android and iOS apps), looking for new problems
+beyond R1-R18, with extra attention to data leaks, scraping and data
+copying, SQL injection, and risks from AI agents that drive a browser or
+computer. Nothing Critical or High was found.
+
+Checked and clean: every SQL query uses bound parameters (no SQL is built
+from strings); vault isolation and role checks on every handler; session
+tokens (hashed, expiring); email-code brute force limits; logs and error
+bodies carry no secrets; extension message passing, frame checks and CSP;
+website XSS (DOM built with `textContent` only), CSP and headers; mobile
+backups, `FLAG_SECURE`, Keystore/Keychain biometric binding, exported
+components, TLS-only transport. Amanfold has no AI features of its own, so
+there is no prompt or model to inject into; the AI risks are agents acting
+for the person (S3) and crawlers copying the website (S16).
+
+Fixed in this change:
+
+| # | Issue | Severity | Fix |
+| --- | --- | --- | --- |
+| S1 | R12: a member could pin a field or the trash flag with a far-future timestamp. | Medium | Remote items are clamped to now + 24 h before merging (`Item::clamp_future`), and the clamped copy is re-uploaded. |
+| S2 | R13: one unreadable or unmergeable record failed sync for every member. | Medium | Such records are quarantined (`Vault::quarantined`, `quarantinedCount()` in the bindings); the rest syncs, the local copy stays, and rotation drops them. |
+| S3 | **The extension's keyboard shortcut filled with no on-screen step**, so an AI agent told by a page to "press Ctrl+Shift+L" could fill a site-level match, including the one-time code. | Medium | Shortcut only for exact-host logins and never fills the one-time code. |
+| S4 | **A pending (not yet verified) manager could remove members.** | Medium | Removing others needs an active owner or manager; leaving is always allowed. |
+| S5 | **Invitations outlived the manager who sent them**, letting a removed manager's second account join. | Medium | Their invitations are deleted on removal or demotion, and accepting re-checks the inviter. |
+| S6 | **Pending members could read the whole roster** (every email and key). | Medium | Before verification a member sees only the owner, managers and themselves. |
+| S7 | **Rate-limiter flood could reset per-email login limits** (the full map was cleared). | Low-Medium | Blocked per-email and per-account counters are kept; address keys are dropped first. |
+| S8 | **Pending-login table could be filled** so every login got 429. | Low-Medium | When full, the oldest pending login is dropped instead. |
+| S9 | **Extension re-imported `storage.local` on every start**, so a compromised renderer could plant another server or account (for example after sign-out). | Low-Medium | Migration runs once ever (flag in IndexedDB); a stored server URL must pass `checkServerUrl`. |
+| S10 | **Android save prompt could overwrite the parent site's password** from any subdomain (R3 was fixed only in the extension). Card saves were silently dropped. | Medium | Updates only exact-host logins in writable vaults; card save fixed. |
+| S11 | **Android keyboard could learn recovery words, Secret Key, TOTP seeds and notes.** | Medium | Password keyboard for every secret, autocorrect off on notes (iOS too). |
+| S12 | **Android kept the master password, recovery data and the item being edited in saved-instance state** (outside the vault, past auto-lock). | Medium | Plain `remember` for secrets; password cleared on failure. |
+| S13 | **Android clipboard kept secrets after lock or process death**; one-time codes were not marked sensitive; the timer wiped later copies. | Low-Medium | Cleared on lock too, only if still ours; every copy sensitive. |
+| S14 | **Server text shown verbatim in the Android app** (a hostile server could display instructions). Recovery-kit WebView kept in memory. | Low | Only status and a short code are shown; WebView destroyed after printing. |
+| S15 | **iOS**: "fill anyway" offered on look-alike pages; TOTP seed in a plain field; secrets visible in screen recordings and mirroring. | Low | Search hidden on look-alikes or unknown sites; seed hidden; app covered while the screen is captured. |
+| S16 | **Website**: error pages served without the site CSP (Caddy); no rules against AI training crawlers. | Low | CSP on error pages; `robots.txt` disallows training-only crawlers (search and answer engines still allowed). |
+| S17 | **Waitlist and mail abuse**: the global waitlist budget was spent by requests that sent nothing; invitations had no per-recipient limit; the waitlist shared the sign-up per-address budget. | Low | Budget counted only for mail sent; per-recipient invite limit; separate `waitlist-ip` key. |
+| S18 | **CSV formula injection** in the waitlist export (`=cmd|...@x.com`). | Low | Cells starting with `= + - @` and similar are prefixed with `'`. |
+| S19 | **Log mailer chosen automatically** when email verification was off, writing codes and links to the log. Expired codes, invitations and sessions (with emails) were kept forever. | Low | Log mailer only with `AMANFOLD_DEV=1`; hourly purge of expired rows. |
+| S20 | RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). | Low (not reachable) | Only compiled in with nightly; builds refuse nightly (PR #17). |
+
+Open:
+
+| # | Issue | Severity | Plan |
+| --- | --- | --- | --- |
+| S21 | **Email enumeration by timing**: sign-up, recovery and waitlist write to the database (fsync) on one branch only. | Medium | Same database work on both branches, or queue the work and answer at once. |
+| S22 | **Visibility checks can be bypassed** (`pointer-events:none` overlays, `filter`/`clip-path`, labels on top), and every target frame gets all login or card values. | Low | Stricter visibility checks; send each frame only the values for its fields. |
+| S23 | **Passwords captured on any trusted button click, kept 5 minutes even while locked**; popup tab mode ships in release. | Low | Capture on submit only; build-flag tab mode out. |
+| S24 | **Vault ids can be probed through create (409)**; no proof of key ownership at sign-up, public keys not unique. | Low | Server-chosen ids; signed sign-up; unique keys, rotation rejects duplicates. |
+| S25 | **Self-hosted mode without email verification** reveals whether an email has an account. | Low | Document, or fake answers. |
 
 ## Internal review findings (milestone 4, sync server, 2026-11-27)
 

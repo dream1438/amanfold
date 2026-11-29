@@ -86,6 +86,29 @@ def fake_cipher(seed, n):
 # ---------------------------------------------------------------------------
 
 
+ROBOTS = """# Search engines and AI search/answer tools may read the public pages.
+# Crawlers that only collect text to train AI models may not: our pages
+# should not be copied into training sets (robots.txt is a request, which
+# the large crawlers honour).
+User-agent: GPTBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: Bytespider
+User-agent: meta-externalagent
+User-agent: cohere-training-data-crawler
+User-agent: Diffbot
+User-agent: omgili
+Disallow: /
+
+User-agent: *
+Disallow: /beta/
+Disallow: /ar/beta/
+Sitemap: {SITE}/sitemap.xml
+"""
+
 def layout(t, page, frm, title, desc, body, *, robots="index,follow", body_class=""):
     other = AR if t is EN else EN
     canonical = SITE + "/" + lang_root(t) + PAGES[page]
@@ -587,7 +610,7 @@ def main():
         "sitemap.xml",
         f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
     )
-    write("robots.txt", f"User-agent: *\nDisallow: /beta/\nDisallow: /ar/beta/\nSitemap: {SITE}/sitemap.xml\n")
+    write("robots.txt", ROBOTS.replace("{SITE}", SITE))
     write(
         ".well-known/security.txt",
         f"Contact: {REPORT}\nPolicy: {SITE}/security/#s10\nPreferred-Languages: en, ar\n"

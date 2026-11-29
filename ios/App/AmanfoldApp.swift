@@ -1,5 +1,6 @@
 import AmanfoldKit
 import SwiftUI
+import UIKit
 
 @main
 struct AmanfoldApp: App {
@@ -7,6 +8,8 @@ struct AmanfoldApp: App {
     @Environment(\.scenePhase) private var phase
     @AppStorage("autoLock", store: Shared.defaults) private var autoLockMinutes = 5
     @State private var backgroundSince: Date?
+    /// Screen recording, AirPlay mirroring or a remote-support session.
+    @State private var captured = UIScreen.main.isCaptured
 
     var body: some Scene {
         WindowGroup {
@@ -15,13 +18,18 @@ struct AmanfoldApp: App {
                 .tint(Brand.primary)
                 // Nothing readable in the app switcher.
                 .overlay {
-                    if phase != .active {
+                    // Also hidden while the screen is recorded or mirrored,
+                    // so revealed secrets never end up in a capture.
+                    if phase != .active || captured {
                         ZStack {
                             Brand.background
                             Mark().frame(width: 80)
                         }
                         .ignoresSafeArea()
                     }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+                    captured = UIScreen.main.isCaptured
                 }
         }
         .onChange(of: phase) { _, now in

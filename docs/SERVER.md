@@ -161,7 +161,8 @@ call `account.acceptRotation(vault, newestGrant, granterKeys)` first.
 | `GET /v1/vaults/{id}/invites` | Open invitations (managers). |
 | `DELETE /v1/invites/{id}` | Decline, or cancel. |
 | `PUT /v1/vaults/{id}/members/{account}/role {role}` | Owner only. |
-| `DELETE /v1/vaults/{id}/members/{account}` | Remove a member, or leave. Returns `needs_rotation`; an owner or manager device should then rotate. |
+| `DELETE /v1/vaults/{id}/members/{account}` | Remove a member (active owner or manager only), or leave. Returns `needs_rotation`; an owner or manager device should then rotate. A removed or demoted manager's open invitations are deleted. |
+| `GET /v1/vaults/{id}/members` | Members with roles and public keys. A member who is not active yet sees only the owner, managers and themselves. |
 
 ### Beta waitlist (website)
 

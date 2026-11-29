@@ -1049,8 +1049,8 @@ impl LocalVault {
             .map(|k| public_keys(k))
             .collect::<Result<Vec<_>>>()?;
         let mut v = lock(&self.inner);
-        let up = v.sync_verified(&m, &recs, &writers)?;
         let now = now_ms();
+        let up = v.sync_verified(&m, &recs, &writers, now)?;
         let mut clock = lock(&self.clock);
         for i in v.all_items() {
             clock.observe(i.last_modified(), now);
@@ -1063,6 +1063,13 @@ impl LocalVault {
     /// sync and sign again; nothing is lost.
     pub fn sign_manifest(&self, author: Arc<Account>) -> Vec<u8> {
         enc(&lock(&self.inner).sign_manifest(&author.keys))
+    }
+
+    /// How many items sync set aside because another member's newest
+    /// version could not be read or merged. Show it, so the person can ask
+    /// the vault's owner to check; the rest of the vault keeps syncing.
+    pub fn quarantined_count(&self) -> u32 {
+        u32::try_from(lock(&self.inner).quarantined().count()).unwrap_or(u32::MAX)
     }
 
     /// The server accepted the last signed manifest. Call it after a

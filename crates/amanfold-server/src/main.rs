@@ -61,6 +61,18 @@ fn main() {
     }
 }
 
+/// A CSV cell that spreadsheets will not run as a formula. Email local
+/// parts may start with `=`, `+`, `-` or `@` (`=cmd|'/C calc'!A0@x.com`),
+/// and quoting alone does not stop Excel or Sheets from evaluating them.
+fn csv_cell(v: &str) -> String {
+    let v = v.replace('"', "\"\"");
+    if v.starts_with(['=', '+', '-', '@', '\t', '\r', '|', '%']) {
+        format!("'{v}")
+    } else {
+        v
+    }
+}
+
 /// Print confirmed waitlist sign-ups as CSV.
 fn export_waitlist() {
     let db_path = env("AMANFOLD_DB").unwrap_or_else(|| "amanfold.db".into());
@@ -70,7 +82,7 @@ fn export_waitlist() {
     for (email, lang, plan, at) in rows {
         // Emails are normalised and cannot contain commas or quotes that
         // matter here, but quote anyway.
-        println!("\"{}\",{lang},{plan},{at}", email.replace('"', "\"\""));
+        println!("\"{}\",{lang},{plan},{at}", csv_cell(&email));
     }
 }
 
@@ -108,7 +120,9 @@ fn serve() {
         (Some(url), Some(from)) => {
             Arc::new(SmtpMailer::new(&url, &from).unwrap_or_else(|e| fail(e)))
         }
-        _ if flag("AMANFOLD_DEV") || !cfg.require_email_verification => Arc::new(LogMailer),
+        // Only on explicit request: the log mailer writes codes, invitation
+        // and waitlist links to the log.
+        _ if flag("AMANFOLD_DEV") => Arc::new(LogMailer),
         _ => fail(
             "set AMANFOLD_SMTP_URL and AMANFOLD_MAIL_FROM, or AMANFOLD_DEV=1 for local development",
         ),

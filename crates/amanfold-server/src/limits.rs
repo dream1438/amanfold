@@ -59,6 +59,12 @@ impl Default for Limits {
 
 const MAX_KEYS: usize = 200_000;
 
+/// Keys counted per client address (`login-ip:…`, `mail-ip:…`).
+fn is_address_key(k: &str) -> bool {
+    k.split_once(':')
+        .is_some_and(|(kind, _)| kind.ends_with("-ip"))
+}
+
 /// One key's window.
 #[derive(Clone, Copy)]
 struct Window {
@@ -91,11 +97,19 @@ impl RateLimiter {
             // Drop windows that are over, each by its own rule.
             map.retain(|_, w| !w.expired(now));
             if map.len() >= MAX_KEYS {
-                // Still full (a flood of fresh addresses). Never refuse
-                // everyone: forget the keys that are not blocked, and if
-                // even that is not enough, start over.
+                // Still full (a flood of fresh keys). Never refuse
+                // everyone: forget the keys that are not blocked. If that
+                // is not enough, forget blocked client addresses next, but
+                // keep blocked per-email and per-account counters: those
+                // protect one person's account from guessing, and a flood
+                // must not be a way to reset them.
                 map.retain(|_, w| w.blocked());
                 if map.len() >= MAX_KEYS / 2 {
+                    map.retain(|k, _| !is_address_key(k));
+                }
+                if map.len() >= MAX_KEYS / 2 {
+                    // Only reachable with ~1M requests from many addresses;
+                    // start over rather than run out of memory.
                     map.clear();
                 }
             }
@@ -154,5 +168,20 @@ mod tests {
             l.hit(&format!("flood-{i}"), r).unwrap();
         }
         assert!(l.hit("bad", tight).is_err());
+    }
+
+    #[test]
+    fn a_flood_of_blocked_addresses_keeps_per_email_limits() {
+        let l = RateLimiter::default();
+        let tight = Rule::new(1, 3600);
+        l.hit("login-email:victim@example.com", tight).unwrap();
+        assert!(l.hit("login-email:victim@example.com", tight).is_err());
+        for i in 0..MAX_KEYS {
+            let k = format!("login-ip:10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+            l.hit(&k, tight).unwrap();
+            let _ = l.hit(&k, tight); // now blocked
+        }
+        l.hit("login-ip:fresh", tight).unwrap();
+        assert!(l.hit("login-email:victim@example.com", tight).is_err());
     }
 }

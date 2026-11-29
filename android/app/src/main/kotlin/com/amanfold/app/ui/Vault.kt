@@ -151,7 +151,7 @@ fun VaultListScreen(onOpen: (String) -> Unit, onAdd: (ItemKind) -> Unit, onSetti
         actions = {
             IconButton(onClick = onSharing) { Icon(Icons.Default.Groups, stringResource(R.string.sharing)) }
             IconButton(onClick = onGenerator) { Icon(Icons.Default.Password, stringResource(R.string.generator)) }
-            IconButton(onClick = { app.vault.lock() }) { Icon(Icons.Default.Lock, stringResource(R.string.lock)) }
+            IconButton(onClick = { app.vault.lock(); Clipboard.clearIfOurs(app) }) { Icon(Icons.Default.Lock, stringResource(R.string.lock)) }
             IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, stringResource(R.string.settings)) }
         },
         floating = {
@@ -410,7 +410,9 @@ fun FieldRow(label: String, value: String, concealed: Boolean, ltr: Boolean = tr
                 }
             }
             IconButton(onClick = {
-                Clipboard.copy(ctx, value, sensitive = concealed)
+                // Everything copied from the vault is sensitive, one-time
+                // codes included: keep it out of previews and history.
+                Clipboard.copy(ctx, value, sensitive = true)
                 note = copied
             }) { Icon(Icons.Default.ContentCopy, stringResource(R.string.copy)) }
         }
@@ -461,7 +463,9 @@ fun ItemEditScreen(id: String?, kind: ItemKind, onBack: () -> Unit, onSaved: (St
         else -> listOf("title", "notes")
     }
     val initial = names.associateWith { existing?.value(it) ?: "" }
-    var values by rememberSaveable { mutableStateOf(initial) }
+    // Not saveable: secrets must not go into the saved-instance Bundle,
+    // which the system keeps outside the vault and past auto-lock.
+    var values by remember { mutableStateOf(initial) }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -502,13 +506,13 @@ fun ItemEditScreen(id: String?, kind: ItemKind, onBack: () -> Unit, onSaved: (St
                     TextButton(onClick = { onGenerate { set("password", it) } }) { Text(stringResource(R.string.generate)) }
                 })
                 "cvv", "pin" -> SecretField(v, { set(n, it.filter(Char::isDigit).take(if (n == "cvv") 4 else 12)) }, labelFor(n), keyboard = KeyboardType.NumberPassword)
-                "totp" -> SecretField(v, { set(n, it) }, stringResource(R.string.totp), supporting = stringResource(R.string.totp_hint), keyboard = KeyboardType.Ascii)
+                "totp" -> SecretField(v, { set(n, it) }, stringResource(R.string.totp), supporting = stringResource(R.string.totp_hint), keyboard = KeyboardType.Password)
                 "card_number" -> Field(v, { set(n, it) }, labelFor(n), keyboard = KeyboardType.Number, style = SecretText)
                 "exp_month" -> Field(v, { set(n, it.filter(Char::isDigit).take(2)) }, labelFor(n), keyboard = KeyboardType.Number)
                 "exp_year" -> Field(v, { set(n, it.filter(Char::isDigit).take(4)) }, labelFor(n), keyboard = KeyboardType.Number)
                 "url" -> Field(v, { set(n, it.trim()) }, labelFor(n), keyboard = KeyboardType.Uri)
                 "username" -> Field(v, { set(n, it) }, labelFor(n), keyboard = KeyboardType.Email)
-                "notes" -> Field(v, { set(n, it) }, labelFor(n), singleLine = false, minLines = 3)
+                "notes" -> Field(v, { set(n, it) }, labelFor(n), autoCorrect = false, singleLine = false, minLines = 3)
                 else -> Field(v, { set(n, it) }, if (n == "title") stringResource(R.string.title) else labelFor(n))
             }
         }

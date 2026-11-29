@@ -100,7 +100,32 @@ pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Run [`purge`] every hour for as long as the server runs.
+/// Delete expired sign-up and recovery codes, invitations and sessions.
+/// They are refused once expired anyway, but each code or invitation row
+/// holds someone's email address (possibly a person who never signed up),
+/// so it should not be kept longer than it is useful.
+pub fn purge_expired(
+    c: &rusqlite::Connection,
+    session_idle_secs: u64,
+    session_max_secs: u64,
+) -> rusqlite::Result<()> {
+    let now = now_secs() as i64;
+    c.execute(
+        "DELETE FROM email_codes WHERE expires_at <= ?1",
+        params![now],
+    )?;
+    c.execute("DELETE FROM invites WHERE expires_at <= ?1", params![now])?;
+    c.execute(
+        "DELETE FROM sessions WHERE last_used <= ?1 OR created_at <= ?2",
+        params![
+            now.saturating_sub(session_idle_secs as i64),
+            now.saturating_sub(session_max_secs as i64)
+        ],
+    )?;
+    Ok(())
+}
+
+/// Run [`purge`] and [`purge_expired`] every hour for as long as the server runs.
 pub fn spawn_purge(st: Arc<AppState>) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
@@ -108,6 +133,10 @@ pub fn spawn_purge(st: Arc<AppState>) {
             tick.tick().await;
             if let Err(e) = st.db(|c| Ok(purge(c)?)).await {
                 tracing::error!(error = %e, "waitlist purge failed");
+            }
+            let (idle, max) = (st.cfg.session_idle_secs, st.cfg.session_max_secs);
+            if let Err(e) = st.db(move |c| Ok(purge_expired(c, idle, max)?)).await {
+                tracing::error!(error = %e, "expired rows purge failed");
             }
         }
     });
@@ -125,13 +154,9 @@ pub async fn join(
     let lang = pick(req.lang.as_deref(), &LANGS, "en");
     let plan = pick(req.plan.as_deref(), &PLANS, "free");
     st.limiter
-        .hit(&format!("mail-ip:{}", ip.0), st.cfg.limits.mail_ip)?;
+        .hit(&format!("waitlist-ip:{}", ip.0), st.cfg.limits.mail_ip)?;
     st.limiter
         .hit(&format!("waitlist-email:{email}"), st.cfg.limits.mail_email)?;
-    // A separate daily budget, so the waitlist can never use up the mail
-    // quota that sign-up and recovery codes depend on.
-    st.limiter
-        .hit("waitlist-global", st.cfg.limits.waitlist_global)?;
 
     let token = random32();
     let hash = token_hash(&token);
@@ -186,7 +211,16 @@ pub async fn join(
             Ok(true)
         })
         .await?;
-    if send {
+    // A separate daily budget, so the waitlist can never use up the mail
+    // quota that sign-up and recovery codes depend on. Counted only for
+    // mail actually sent, so requests that send nothing (already listed,
+    // limits reached) cannot close the waitlist for everyone.
+    if send
+        && st
+            .limiter
+            .hit("waitlist-global", st.cfg.limits.waitlist_global)
+            .is_ok()
+    {
         let site = st.cfg.site_url.trim_end_matches('/');
         let prefix = if lang == "en" {
             String::new()

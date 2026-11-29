@@ -29,7 +29,13 @@ class AmanfoldApp : Application() {
 
     private val main = Handler(Looper.getMainLooper())
     private var backgroundSince: Long? = null
-    private val lockNow = Runnable { vault.lock() }
+    private val lockNow = Runnable { lock() }
+
+    /** Lock, and clear the clipboard if it still holds a copied secret. */
+    private fun lock() {
+        vault.lock()
+        Clipboard.clearIfOurs(this)
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -55,13 +61,13 @@ class AmanfoldApp : Application() {
             val since = backgroundSince ?: return
             backgroundSince = null
             val minutes = prefs.autoLockMinutes
-            if (System.currentTimeMillis() - since >= minutes * 60_000L) vault.lock()
+            if (System.currentTimeMillis() - since >= minutes * 60_000L) lock()
         }
 
         override fun onStop(owner: LifecycleOwner) {
             backgroundSince = System.currentTimeMillis()
             val minutes = prefs.autoLockMinutes
-            if (minutes == 0) vault.lock() else main.postDelayed(lockNow, minutes * 60_000L)
+            if (minutes == 0) lock() else main.postDelayed(lockNow, minutes * 60_000L)
         }
     }
 }

@@ -34,6 +34,9 @@ type St = State<Arc<AppState>>;
 
 const INVITE_TTL: u64 = 14 * 86_400;
 
+/// vault id, invited email, role, expiry, inviter.
+type InviteRow = (Vec<u8>, String, String, i64, Vec<u8>);
+
 fn invitable(by: Role, role: Role) -> ApiResult<()> {
     match (by, role) {
         (_, Role::Owner) => Err(ApiError::BadRequest("a vault has one owner")),
@@ -63,6 +66,9 @@ pub async fn invite(
         &format!("invite:{}", a.account_id),
         st.cfg.limits.invites_account,
     )?;
+    // Also per recipient, so many accounts cannot flood one inbox.
+    st.limiter
+        .hit(&format!("mail-email:{email}"), st.cfg.limits.mail_email)?;
     let role = req.role;
     let e = email.clone();
     let (invite_id, from) = st
@@ -181,18 +187,30 @@ pub async fn accept_invite(
         .db(move |c| {
             let tx = c.transaction()?;
             let (_, email) = store::account_keys(&tx, &a.account_id)?.ok_or(ApiError::Unauthorized)?;
-            let row: Option<(Vec<u8>, String, String, i64)> = tx
+            let row: Option<InviteRow> = tx
                 .query_row(
-                    "SELECT vault_id, email, role, expires_at FROM invites WHERE id = ?1",
+                    "SELECT vault_id, email, role, expires_at, invited_by FROM invites WHERE id = ?1",
                     params![invite.as_bytes()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let (vault, to, role, exp) = row.ok_or(ApiError::NotFound)?;
+            let (vault, to, role, exp, by) = row.ok_or(ApiError::NotFound)?;
             if to != email || now_secs() >= exp as u64 {
                 return Err(ApiError::NotFound);
             }
             let vault = store::uuid_col(vault);
+            // The inviter must still be allowed to give this role: an invite
+            // must not outlive a manager who was removed or demoted.
+            let wanted = Role::parse(&role)?;
+            let still = match store::membership(&tx, &vault, &store::uuid_col(by))? {
+                Some((r, true)) => invitable(r, wanted).is_ok(),
+                _ => false,
+            };
+            if !still {
+                tx.execute("DELETE FROM invites WHERE id = ?1", params![invite.as_bytes()])?;
+                tx.commit()?;
+                return Err(ApiError::NotFound);
+            }
             tx.execute(
                 "INSERT OR IGNORE INTO members (vault_id, account_id, role, active, added_at) VALUES (?1, ?2, ?3, 0, ?4)",
                 params![vault.as_bytes(), a.account_id.as_bytes(), role, now_secs() as i64],
@@ -238,21 +256,30 @@ pub async fn delete_invite(
 pub async fn members(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     let v = st
         .db(move |c| {
-            require_member(c, &id, &a.account_id, false)?;
+            let (_, _, active) = require_member(c, &id, &a.account_id, false)?;
+            // A member who has not been verified and granted yet sees only
+            // the owner and managers (whose safety numbers they compare),
+            // not the whole roster: an invite that reached the wrong person
+            // must not hand them every member's email.
             let mut s = c.prepare(
                 "SELECT m.account_id, a.email, m.role, m.active, a.public_keys FROM members m
-                 JOIN accounts a ON a.id = m.account_id WHERE m.vault_id = ?1 ORDER BY m.added_at",
+                 JOIN accounts a ON a.id = m.account_id WHERE m.vault_id = ?1
+                 AND (?2 OR m.account_id = ?3 OR (m.active AND m.role IN ('owner', 'manager')))
+                 ORDER BY m.added_at",
             )?;
             let rows = s
-                .query_map(params![id.as_bytes()], |r| {
-                    Ok(json!({
-                        "account_id": store::uuid_col(r.get(0)?),
-                        "email": r.get::<_, String>(1)?,
-                        "role": r.get::<_, String>(2)?,
-                        "active": r.get::<_, i64>(3)? != 0,
-                        "public_keys": B64(r.get(4)?),
-                    }))
-                })?
+                .query_map(
+                    params![id.as_bytes(), active, a.account_id.as_bytes()],
+                    |r| {
+                        Ok(json!({
+                            "account_id": store::uuid_col(r.get(0)?),
+                            "email": r.get::<_, String>(1)?,
+                            "role": r.get::<_, String>(2)?,
+                            "active": r.get::<_, i64>(3)? != 0,
+                            "public_keys": B64(r.get(4)?),
+                        }))
+                    },
+                )?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
@@ -345,13 +372,22 @@ pub async fn set_role(
         if req.role == Role::Owner || member == a.account_id {
             return Err(ApiError::BadRequest("a vault has one owner"));
         }
-        let n = c.execute(
+        let tx = c.transaction()?;
+        let n = tx.execute(
             "UPDATE members SET role = ?1 WHERE vault_id = ?2 AND account_id = ?3",
             params![req.role.as_str(), id.as_bytes(), member.as_bytes()],
         )?;
         if n == 0 {
             return Err(ApiError::NotFound);
         }
+        if !req.role.can_manage() {
+            // Their open invitations go with the manager role.
+            tx.execute(
+                "DELETE FROM invites WHERE vault_id = ?1 AND invited_by = ?2",
+                params![id.as_bytes(), member.as_bytes()],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     })
     .await?;
@@ -369,7 +405,10 @@ pub async fn remove_member(
     let needs = st
         .db(move |c| {
             let tx = c.transaction()?;
-            let (_, my_role, _) = require_member(&tx, &id, &a.account_id, false)?;
+            // Anyone may leave; removing someone else takes an active
+            // (verified and granted) owner or manager.
+            let leaving = member == a.account_id;
+            let (_, my_role, _) = require_member(&tx, &id, &a.account_id, !leaving)?;
             let (their_role, active) =
                 store::membership(&tx, &id, &member)?.ok_or(ApiError::NotFound)?;
             if their_role == Role::Owner {
@@ -377,7 +416,7 @@ pub async fn remove_member(
                     "the owner cannot leave; delete the vault instead",
                 ));
             }
-            let allowed = member == a.account_id
+            let allowed = leaving
                 || my_role == Role::Owner
                 || (my_role == Role::Manager && matches!(their_role, Role::Writer | Role::Reader));
             if !allowed {
@@ -389,6 +428,10 @@ pub async fn remove_member(
             )?;
             tx.execute(
                 "DELETE FROM grants WHERE vault_id = ?1 AND account_id = ?2",
+                params![id.as_bytes(), member.as_bytes()],
+            )?;
+            tx.execute(
+                "DELETE FROM invites WHERE vault_id = ?1 AND invited_by = ?2",
                 params![id.as_bytes(), member.as_bytes()],
             )?;
             if active {

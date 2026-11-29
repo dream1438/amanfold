@@ -296,6 +296,37 @@ impl Item {
         self.history = cap_history(set);
     }
 
+    /// Pull every timestamp later than `limit_ms` back to `limit_ms`
+    /// (keeping counter and device, so the order among them is unchanged).
+    /// Applied to items from other devices before merging: a member with a
+    /// wrong clock, or one who stamped edits far in the future on purpose
+    /// before being removed, could otherwise make a field or the trash flag
+    /// win every later edit forever. Returns whether anything changed.
+    pub fn clamp_future(&mut self, limit_ms: u64) -> bool {
+        fn clamp(t: &mut Hlc, limit: u64, changed: &mut bool) {
+            if t.millis > limit {
+                t.millis = limit;
+                *changed = true;
+            }
+        }
+        let mut changed = false;
+        clamp(&mut self.created, limit_ms, &mut changed);
+        clamp(&mut self.deleted.1, limit_ms, &mut changed);
+        for f in self.fields.values_mut() {
+            clamp(&mut f.modified, limit_ms, &mut changed);
+        }
+        let mut hist_changed = false;
+        for h in &mut self.history {
+            clamp(&mut h.modified, limit_ms, &mut hist_changed);
+        }
+        if hist_changed {
+            let set: BTreeSet<HistoryEntry> = self.history.drain(..).collect();
+            self.history = cap_history(set);
+            changed = true;
+        }
+        changed
+    }
+
     /// Merge two versions of the same item. See the module docs.
     pub fn merge(&self, other: &Self) -> Result<Self> {
         if self.id != other.id {
@@ -512,6 +543,22 @@ mod tests {
         assert_eq!(c.get(fields::EXP_MONTH), Some("7"));
         assert!(Item::card("Bad", "", "4111 1111 1111 1112", "", "", "", t(1, 0)).is_err());
         assert!(Item::card("Bad", "", "4111111111111111", "13", "", "", t(1, 0)).is_err());
+    }
+
+    #[test]
+    fn far_future_timestamps_are_clamped() {
+        let mut it = Item::login("t", "u", "p", "", t(10, 1)).unwrap();
+        it.set(fields::PASSWORD, "pinned", t(u64::MAX / 2, 9))
+            .unwrap();
+        it.set_deleted(true, t(u64::MAX / 2, 9));
+        assert!(it.clamp_future(1_000));
+        assert!(it.fields()[fields::PASSWORD].modified.millis <= 1_000);
+        // A later honest edit now wins.
+        it.set(fields::PASSWORD, "honest", t(2_000, 1)).unwrap();
+        it.set_deleted(false, t(2_000, 1));
+        assert_eq!(it.get(fields::PASSWORD), Some("honest"));
+        assert!(!it.is_deleted());
+        assert!(!it.clamp_future(1_000_000));
     }
 
     #[test]

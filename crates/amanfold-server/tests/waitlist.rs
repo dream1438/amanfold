@@ -193,8 +193,9 @@ async fn global_daily_budget_is_separate_from_account_mail() {
         let (s, _) = post(&app, "/v1/waitlist", json!({"email": e})).await;
         assert_eq!(s, StatusCode::ACCEPTED);
     }
+    // Over budget: same answer, but no mail goes out.
     let (s, _) = post(&app, "/v1/waitlist", json!({"email": "3@example.com"})).await;
-    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(s, StatusCode::ACCEPTED);
     assert!(links(&mail, "3@example.com").is_empty());
     // Account sign-up mail is unaffected.
     let (s, _) = post(&app, "/v1/signup/email", json!({"email": "3@example.com"})).await;

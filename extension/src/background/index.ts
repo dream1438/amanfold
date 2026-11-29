@@ -135,10 +135,16 @@ chrome.commands.onCommand.addListener((command, tab) => {
     const t = tab?.id !== undefined ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     if (t?.id === undefined || !t.url) return;
     const open = await s.active();
+    // The shortcut fills with no on-screen step, so anything that can press
+    // keys (an AI agent driving the computer, told to by a page) could use
+    // it. Keep it to logins saved for this exact host, and never send the
+    // one-time code this way: the popup is one click away for the rest.
     const matches = open ? s.loginsFor(open, t.url) : [];
-    const best = matches.filter((m) => m.strength === matches[0]?.strength);
+    const best = matches.filter(
+      (m) => m.strength === matches[0]?.strength && (m.strength === "Origin" || m.strength === "Host"),
+    );
     if (open && best.length === 1 && best[0]) {
-      await fillTab(t.id, best[0].item, { lookalikes: (u) => s.lookalikesFor(open, u) });
+      await fillTab(t.id, best[0].item, { noTotp: true, lookalikes: (u) => s.lookalikesFor(open, u) });
     } else {
       await chrome.action.openPopup?.().catch(() => undefined);
     }

@@ -11,7 +11,7 @@ import android.os.PersistableBundle
 
 /**
  * Copies a value, marks it sensitive (kept out of clipboard previews and
- * history on Android 13+) and clears it after 60 seconds.
+ * history on Android 13+) and clears it after 60 seconds or on lock.
  */
 object Clipboard {
     private val main = Handler(Looper.getMainLooper())
@@ -30,11 +30,39 @@ object Clipboard {
             }
         }
         cm.setPrimaryClip(clip)
+        ours = value.hashCode()
+        copiedAt = android.os.SystemClock.elapsedRealtime()
         clear?.let(main::removeCallbacks)
-        val r = Runnable {
-            runCatching { cm.clearPrimaryClip() }
-        }
+        val app = context.applicationContext
+        val r = Runnable { clearIfOurs(app) }
         clear = r
         main.postDelayed(r, 60_000)
     }
+
+    /**
+     * Clear the clipboard if it still holds what we copied (called after
+     * 60 seconds and when the vault locks). Something the person copied
+     * afterwards is left alone.
+     */
+    fun clearIfOurs(context: Context) {
+        val h = ours ?: return
+        val cm = context.getSystemService(ClipboardManager::class.java)
+        runCatching {
+            val now = cm.primaryClip
+            val text = now?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            // In the background Android hides the clip (null). Clear then
+            // only if we copied in the last two minutes, so a later copy
+            // in another app is most likely not wiped.
+            val recent = android.os.SystemClock.elapsedRealtime() - copiedAt < 120_000
+            if ((now == null && recent) || (now.description.label == "Amanfold" && text?.hashCode() == h)) {
+                cm.clearPrimaryClip()
+            }
+        }
+        ours = null
+        clear?.let(main::removeCallbacks)
+        clear = null
+    }
+
+    private var ours: Int? = null
+    private var copiedAt = 0L
 }

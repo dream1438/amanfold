@@ -111,7 +111,9 @@ struct LoginPicker: View {
                     ForEach(others(excluding: Set(matches.map(\.id))), id: \.id) { item in
                         Button { confirm = item } label: { ItemRow(item) }.foregroundStyle(Brand.text)
                     }
-                } else {
+                } else if lookalikes.isEmpty && site != nil {
+                    // Never offer "fill anyway" on a page that imitates a
+                    // saved site, or when the caller's site is unknown.
                     Button(L("search_all")) { searching = true }
                 }
             }

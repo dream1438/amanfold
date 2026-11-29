@@ -64,7 +64,7 @@ function fail(name: string): never {
 export async function fillTab(
   tabId: number,
   item: ItemView,
-  opts: { confirmFrames?: number[]; anySite?: boolean; lookalikes: (url: string) => string[] },
+  opts: { confirmFrames?: number[]; anySite?: boolean; noTotp?: boolean; lookalikes: (url: string) => string[] },
 ): Promise<FillResult> {
   const core = await loadCore();
   const match = (saved: string, page: string) => core.siteMatch(saved, page) as Strength;
@@ -83,7 +83,7 @@ export async function fillTab(
     }
     let totp: string | undefined;
     const secret = field(item, "totp");
-    if (secret) totp = core.totpNow(secret).code;
+    if (secret && !opts.noTotp) totp = core.totpNow(secret).code;
     const plan = planLogin(scanned, urls, match, site, (s) => s.login || (s.otp && !!totp));
     result.blockedFrames = plan.blocked;
     await deliver(tabId, plan.targets, { username: field(item, "username"), password: field(item, "password"), totp }, result);
