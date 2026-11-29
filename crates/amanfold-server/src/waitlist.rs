@@ -86,7 +86,7 @@ fn email_hash(email: &str) -> Vec<u8> {
 }
 
 /// Delete expired unconfirmed entries and old mail records. Runs hourly
-/// (see [`spawn_purge`]) and before every join.
+/// (see [`crate::spawn_purge`]) and before every join.
 pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     let now = now_secs() as i64;
     c.execute(
@@ -98,19 +98,6 @@ pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         params![now - MAIL_MEMORY as i64],
     )?;
     Ok(())
-}
-
-/// Run [`purge`] every hour for as long as the server runs.
-pub fn spawn_purge(st: Arc<AppState>) {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
-        loop {
-            tick.tick().await;
-            if let Err(e) = st.db(|c| Ok(purge(c)?)).await {
-                tracing::error!(error = %e, "waitlist purge failed");
-            }
-        }
-    });
 }
 
 /// `POST /v1/waitlist {email, lang?, plan?}` → `202 {}` always (after a
