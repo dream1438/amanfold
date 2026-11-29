@@ -11,17 +11,39 @@ built on the same security core as the apps and sees **ciphertext only**.
 | Table | Contents | Readable by the server? |
 | --- | --- | --- |
 | `accounts` | email, account bundle (public keys, KDF settings, salt, private keys wrapped twice), OPAQUE record | Email and public keys only. The private keys are wrapped under the master password + Secret Key, or the 256-bit recovery code. The OPAQUE record cannot be guessed against offline (it needs the Secret Key). |
-| `sessions` | SHA-256 of each bearer token, device name, times | No token is stored. |
-| `email_codes` | hash of the current sign-up or recovery code, expiry, attempt count | No. |
+| `sessions` | SHA-256 of each bearer token, device name, times | No token is stored. Deleted once expired (hourly purge). |
+| `email_codes` | hash of the current sign-up or recovery code, expiry, attempt count | No. Deleted once expired (hourly purge), so addresses that never finished signing up are not kept. |
 | `vaults` | owner, key epoch, latest signed manifest, size | Item ids and record digests only. |
 | `records` | one encrypted, size-padded record per item | No. |
 | `members`, `grants` | who belongs to which vault with which role; each member's vault key sealed to their public key and signed by the granter | No: grants open only with the member's private key. |
-| `invites` | email invited, role, inviter | Email and role. |
+| `invites` | email invited, role, inviter | Email and role. Deleted when accepted, declined, expired (hourly purge), or when the inviter leaves the vault. |
 | `waitlist` | website beta sign-ups: email, language, plan of interest, confirmed or not, SHA-256 of the emailed link token, time | Yes (it is a mailing list). No IP address or browser details. Unconfirmed entries are deleted 7 days after the first request (hourly purge); leaving deletes the row. |
 | `waitlist_mail` | SHA-256 of each address the waitlist has mailed, how many confirmation emails it got, whether it left | No (hash only). Kept one year, so the form cannot be used to mail someone repeatedly or after they left. |
 
 No master password, Secret Key, recovery code, vault key, item key, item
 title, URL, username, password or card number ever reaches the server.
+
+## Database
+
+SQLite, one file, WAL mode, `foreign_keys` and `secure_delete` on. The schema
+lives in `crates/amanfold-server/src/store.rs`:
+
+* **Versioned.** `PRAGMA user_version` records the schema version. On start
+  the server upgrades an older file in one transaction (and checks every
+  foreign key before committing), and refuses a file written by a newer
+  server. Upgrades are append-only: never edit a released one.
+* **Strict.** Every table is `STRICT`, ids must be 16-byte UUIDs, hashes
+  32 bytes, roles, flags, languages and plans one of their allowed values,
+  emails stored normalised. A handler bug fails the write instead of storing
+  a malformed row.
+* **Relations in the database.** Grants and sent invitations belong to a
+  membership (removing a member removes both); every vault has exactly one
+  owner membership, matching `vaults.owner_id`, which cannot change.
+  Deleting an account or a vault cascades to everything that hangs off it.
+* **Indexed.** Each lookup a request or the purge makes uses an index
+  (`tests/schema.rs` checks the query plans).
+* **SQL injection:** every statement is a fixed string with bound
+  parameters; no SQL is built from request data.
 
 ## What it enforces
 

@@ -309,6 +309,31 @@ impl AppState {
     }
 }
 
+/// Every hour, for as long as the server runs, delete expired rows:
+/// sessions, email codes, invitations ([`store::purge_expired`]) and the
+/// waitlist's ([`waitlist::purge`]).
+pub fn spawn_purge(st: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            let (max, idle) = (st.cfg.session_max_secs, st.cfg.session_idle_secs);
+            let r = st
+                .db(move |c| {
+                    let n = store::purge_expired(c, now_secs(), max, idle)?;
+                    waitlist::purge(c)?;
+                    Ok(n)
+                })
+                .await;
+            match r {
+                Ok(n) if n > 0 => tracing::info!(rows = n, "expired rows deleted"),
+                Ok(_) => {}
+                Err(e) => tracing::error!(error = %e, "purge failed"),
+            }
+        }
+    });
+}
+
 /// The HTTP API.
 pub fn app(state: Arc<AppState>) -> Router {
     let big = DefaultBodyLimit::max(state.cfg.max_body_bytes);

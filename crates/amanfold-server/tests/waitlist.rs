@@ -247,9 +247,9 @@ async fn cors_only_for_listed_origins_and_only_on_the_waitlist() {
 fn export_lists_only_confirmed() {
     let c = store::open(":memory:").unwrap();
     c.execute_batch(
-        "INSERT INTO waitlist VALUES ('a@x.com','en','free',1,x'01',5);
-         INSERT INTO waitlist VALUES ('b@x.com','ar','family',0,x'02',6);
-         INSERT INTO waitlist VALUES ('c@x.com','en','free',1,x'03',7);",
+        "INSERT INTO waitlist VALUES ('a@x.com','en','free',1,x'0000000000000000000000000000000000000000000000000000000000000001',5);
+         INSERT INTO waitlist VALUES ('b@x.com','ar','family',0,x'0000000000000000000000000000000000000000000000000000000000000002',6);
+         INSERT INTO waitlist VALUES ('c@x.com','en','free',1,x'0000000000000000000000000000000000000000000000000000000000000003',7);",
     )
     .unwrap();
     // Export lists confirmed entries only.

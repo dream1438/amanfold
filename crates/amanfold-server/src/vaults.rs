@@ -268,19 +268,32 @@ pub async fn create(
 pub async fn list(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
     let v = st
         .read(move |c| {
+            // One query: devices poll this, so no per-vault lookups.
             let mut s = c.prepare(
-                "SELECT m.vault_id, m.role, m.active FROM members m WHERE m.account_id = ?1 ORDER BY m.added_at",
+                "SELECT v.id, m.role, m.active, v.owner_id, v.epoch, v.seq, v.bytes, v.needs_rotation
+                 FROM members m JOIN vaults v ON v.id = m.vault_id
+                 WHERE m.account_id = ?1 ORDER BY m.added_at",
             )?;
             let rows = s
                 .query_map(params![a.account_id.as_bytes()], |r| {
-                    Ok((store::uuid_col(r.get(0)?), r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                    Ok((
+                        store::uuid_col(r.get(0)?),
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        store::VaultRow {
+                            owner_id: store::uuid_col(r.get(3)?),
+                            epoch: r.get::<_, i64>(4)? as u32,
+                            seq: r.get::<_, i64>(5)? as u64,
+                            manifest: None,
+                            bytes: r.get::<_, i64>(6)? as u64,
+                            needs_rotation: r.get::<_, i64>(7)? != 0,
+                        },
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut out = Vec::new();
-            for (id, role, active) in rows {
-                if let Some(row) = store::vault(c, &id)? {
-                    out.push(vault_json(&id, &row, Role::parse(&role)?, active != 0));
-                }
+            let mut out = Vec::with_capacity(rows.len());
+            for (id, role, active, row) in rows {
+                out.push(vault_json(&id, &row, Role::parse(&role)?, active));
             }
             Ok(out)
         })
