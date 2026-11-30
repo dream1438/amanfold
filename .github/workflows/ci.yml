@@ -347,8 +347,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          # Reviewed exception, see .cargo/audit.toml and docs/SECURITY.md (O10).
-          ignore: RUSTSEC-2026-0387
+      # Plain cargo-audit instead of rustsec/audit-check: that action posts a
+      # check run, which the read-only token cannot do on pushes to main, so
+      # any warning (such as an unmaintained crate) failed the job. Reviewed
+      # exceptions live in .cargo/audit.toml (see docs/SECURITY.md). Real
+      # vulnerabilities still fail; unmaintained/unsound notices are printed.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit dependencies
+        run: cargo audit
