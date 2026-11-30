@@ -17,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -83,7 +82,9 @@ fun UnlockScreen(onSignOut: (() -> Unit)?) {
     val activity = LocalActivity.current as FragmentActivity
     val app = activity.amanfold
     val scope = rememberCoroutineScope()
-    var pw by rememberSaveable { mutableStateOf("") }
+    // Not saveable: secrets must not go into the saved-instance Bundle,
+    // which the system keeps outside the vault and past auto-lock.
+    var pw by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -118,6 +119,7 @@ fun UnlockScreen(onSignOut: (() -> Unit)?) {
                     pw = ""
                 } catch (e: Throwable) {
                     failure = e
+                    pw = ""
                 } finally {
                     busy = false
                 }

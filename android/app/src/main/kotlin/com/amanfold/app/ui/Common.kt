@@ -55,6 +55,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.amanfold.app.R
+import com.amanfold.client.ApiException
 import com.amanfold.client.Problem
 import com.amanfold.client.problemOf
 
@@ -78,8 +79,11 @@ fun errorText(e: Throwable, hadCode: Boolean = false): String = when (problemOf(
     Problem.SafetyNumber -> stringResource(R.string.err_safety_number)
     Problem.Unverified -> stringResource(R.string.err_unverified)
     Problem.NotFound -> stringResource(R.string.err_not_found)
-    Problem.Server -> stringResource(R.string.err_server, e.message ?: "")
-    Problem.Other -> stringResource(R.string.err_generic, e.message ?: e.javaClass.simpleName)
+    // Never show text the server wrote: a hostile server could put a
+    // convincing instruction ("re-enter your Secret Key at …") inside the
+    // app. Only the status and a short error code are shown.
+    Problem.Server -> stringResource(R.string.err_server, serverCode(e))
+    Problem.Other -> stringResource(R.string.err_generic, if (e is ApiException) serverCode(e) else e.javaClass.simpleName)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -166,6 +170,7 @@ fun Field(
     label: String,
     modifier: Modifier = Modifier,
     keyboard: KeyboardType = KeyboardType.Text,
+    autoCorrect: Boolean = true,
     supporting: String? = null,
     isError: Boolean = false,
     singleLine: Boolean = true,
@@ -183,7 +188,7 @@ fun Field(
         isError = isError,
         textStyle = style ?: MaterialTheme.typography.bodyLarge,
         supportingText = supporting?.let { { Text(it) } },
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = if (singleLine) ImeAction.Next else ImeAction.Default),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = autoCorrect, imeAction = if (singleLine) ImeAction.Next else ImeAction.Default),
         trailingIcon = trailing,
     )
 }
@@ -253,3 +258,11 @@ fun Centered(content: @Composable ColumnScope.() -> Unit) {
         content = content,
     )
 }
+
+private fun serverCode(e: Throwable): String =
+    if (e is ApiException) {
+        val kind = e.kind.takeIf { Regex("[a-z_]{1,32}").matches(it) } ?: "error"
+        "${e.status} $kind"
+    } else {
+        e.javaClass.simpleName
+    }

@@ -33,6 +33,7 @@ import com.amanfold.client.autofill.FillTarget
 import com.amanfold.core.FieldInput
 import com.amanfold.core.ItemKind
 import com.amanfold.core.ItemView
+import com.amanfold.core.SiteMatch
 import com.amanfold.core.cardInfo
 import com.amanfold.core.pageSite
 import kotlinx.coroutines.launch
@@ -79,7 +80,15 @@ class SaveActivity : AppCompatActivity() {
                     }
                     val existing = url?.let {
                         val m = if (s.target is FillTarget.Web) vault.loginsForPage(it) else vault.loginsForApp(it)
-                        m.map { x -> x.item }.firstOrNull { i -> i.value("username") == s.username }
+                        // Update only a login saved for this exact host and
+                        // in a vault we may write: a site-level match would
+                        // let any page on a subdomain (user content, a
+                        // forgotten app) replace the parent site's password.
+                        m.filter { x -> x.strength == SiteMatch.ORIGIN || x.strength == SiteMatch.HOST }
+                            .map { x -> x.item }
+                            .firstOrNull { i ->
+                                i.value("username") == s.username && vault.vaultOf(i.id)?.readOnly != true
+                            }
                     }
                     Triple(where, url, existing)
                 }
@@ -87,7 +96,9 @@ class SaveActivity : AppCompatActivity() {
             }
         }
         val (where, url, existing) = plan
-        val unchanged = existing?.value("password") == (s as? PendingSave.Login)?.password
+        // Cards are never "unchanged" (both sides would be null and the
+        // card was silently dropped).
+        val unchanged = s is PendingSave.Login && existing?.value("password") == s.password
         if (unchanged) {
             finish()
             return

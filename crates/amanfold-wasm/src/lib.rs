@@ -501,6 +501,11 @@ impl LocalVault {
             .map(saved_list)
             .map_err(err)
     }
+    /// Items sync set aside because they could not be read or merged.
+    #[wasm_bindgen(js_name = quarantinedCount)]
+    pub fn quarantined_count(&self) -> u32 {
+        self.0.quarantined_count()
+    }
     /// Sign a manifest.
     #[wasm_bindgen(js_name = signManifest)]
     pub fn sign_manifest(&self, author: &Account) -> Vec<u8> {

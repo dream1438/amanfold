@@ -15,6 +15,7 @@
 // Safari included, nothing is put there.
 
 import type { Role, Settings } from "../shared/types.ts";
+import { checkServerUrl } from "./api.ts";
 
 export interface StoredAccount {
   server: string;
@@ -115,13 +116,21 @@ const kvDel = (key: string) => kv<void>("readwrite", (s) => s.delete(key));
 
 let migrated: Promise<void> | undefined;
 
-/** Move data written by earlier versions out of storage.local, once. */
+/**
+ * Move data written by earlier versions out of storage.local, once ever.
+ * The flag lives in IndexedDB: content scripts (so a compromised page
+ * renderer) can write storage.local, and without it anything planted there
+ * (another server, a whole account) would be imported on the next
+ * service-worker start, for example after a sign-out.
+ */
 function migrate(): Promise<void> {
   migrated ??= (async () => {
+    if (await kvGet("migratedFromLocal")) return;
     const old = await chrome.storage.local.get(["settings", "account"]);
     if (old.settings !== undefined && (await kvGet("settings")) === undefined) await kvSet("settings", old.settings);
     if (old.account !== undefined && (await kvGet("account")) === undefined) await kvSet("account", old.account);
     await chrome.storage.local.remove(["settings", "account"]);
+    await kvSet("migratedFromLocal", true);
   })().catch((e) => {
     migrated = undefined;
     throw e;
@@ -139,6 +148,7 @@ export async function setSettings(s: Partial<Settings>): Promise<Settings> {
   const next = { ...(await getSettings()), ...s };
   if (![1, 5, 15, 60, 240, 0].includes(next.autoLockMinutes)) next.autoLockMinutes = 15;
   if (next.lang !== null && next.lang !== "en" && next.lang !== "ar") next.lang = null;
+  if (next.server !== defaults.server) next.server = checkServerUrl(next.server);
   await kvSet("settings", next);
   return next;
 }

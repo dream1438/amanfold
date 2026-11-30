@@ -112,13 +112,9 @@ pub async fn join(
     let lang = pick(req.lang.as_deref(), &LANGS, "en");
     let plan = pick(req.plan.as_deref(), &PLANS, "free");
     st.limiter
-        .hit(&format!("mail-ip:{}", ip.0), st.cfg.limits.mail_ip)?;
+        .hit(&format!("waitlist-ip:{}", ip.0), st.cfg.limits.mail_ip)?;
     st.limiter
         .hit(&format!("waitlist-email:{email}"), st.cfg.limits.mail_email)?;
-    // A separate daily budget, so the waitlist can never use up the mail
-    // quota that sign-up and recovery codes depend on.
-    st.limiter
-        .hit("waitlist-global", st.cfg.limits.waitlist_global)?;
 
     let token = random32();
     let hash = token_hash(&token);
@@ -173,7 +169,16 @@ pub async fn join(
             Ok(true)
         })
         .await?;
-    if send {
+    // A separate daily budget, so the waitlist can never use up the mail
+    // quota that sign-up and recovery codes depend on. Counted only for
+    // mail actually sent, so requests that send nothing (already listed,
+    // limits reached) cannot close the waitlist for everyone.
+    if send
+        && st
+            .limiter
+            .hit("waitlist-global", st.cfg.limits.waitlist_global)
+            .is_ok()
+    {
         let site = st.cfg.site_url.trim_end_matches('/');
         let prefix = if lang == "en" {
             String::new()

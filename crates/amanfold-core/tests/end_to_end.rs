@@ -61,7 +61,7 @@ fn signup_save_sync_new_device_unlock() {
     let mut d2 = Vault::new(vk2);
     for r in &server_records {
         let rec: EncryptedRecord = sync::from_cbor(r).unwrap();
-        assert!(d2.apply_remote(&rec).unwrap().is_none());
+        assert!(d2.apply_remote(&rec, u64::MAX).unwrap().is_none());
     }
     assert_eq!(d2.items().count(), 2);
     assert_eq!(

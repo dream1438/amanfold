@@ -496,7 +496,13 @@ pub async fn login_start(
         if m.len() >= MAX_PENDING {
             m.retain(|_, p| p.expires > now);
             if m.len() >= MAX_PENDING {
-                return Err(ApiError::RateLimited);
+                // Still full (a flood from many addresses). Drop the oldest
+                // pending login rather than refusing everyone: an honest
+                // login finishes within a second or two, so a flood would
+                // have to replace the whole table that fast to hurt it.
+                if let Some(oldest) = m.iter().min_by_key(|(_, p)| p.expires).map(|(k, _)| *k) {
+                    m.remove(&oldest);
+                }
             }
         }
         m.insert(

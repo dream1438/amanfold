@@ -355,7 +355,8 @@ struct EditItemView: View {
                     plain("url", content: .URL, keyboard: .URL, label: L("website"))
                 }
                 Section {
-                    plain("totp", content: .oneTimeCode, label: L("totp"))
+                    // The seed is a long-term secret: hidden like a password.
+                    SecretField(L("totp"), text: binding("totp"))
                 } footer: { Text(L("totp_hint")) }
             case .card:
                 Section {
@@ -373,6 +374,7 @@ struct EditItemView: View {
             }
             Section(L("notes")) {
                 TextField(L("notes"), text: binding("notes"), axis: .vertical).lineLimit(3...12)
+                    .autocorrectionDisabled()
             }
             if let error { Section { Banner(error, danger: true) } }
         }

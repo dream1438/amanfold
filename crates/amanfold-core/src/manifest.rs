@@ -165,7 +165,7 @@ mod tests {
             m: &SignedManifest,
         ) -> crate::Result<()> {
             self.laptop
-                .sync_verified(m, &records, &[self.owner.public()])
+                .sync_verified(m, &records, &[self.owner.public()], u64::MAX)
                 .map(|_| ())
         }
         fn all(&self) -> Vec<EncryptedRecord> {
@@ -300,7 +300,12 @@ mod tests {
         let m2 = w.laptop.sign_manifest(&w.owner);
         assert_eq!(m2.body.seq, m.body.seq + 1);
         w.phone
-            .sync_verified(&m2, &[w.records[&id].clone()], &[w.owner.public()])
+            .sync_verified(
+                &m2,
+                &[w.records[&id].clone()],
+                &[w.owner.public()],
+                u64::MAX,
+            )
             .unwrap();
         assert_eq!(
             w.phone.get(&id).unwrap().get(fields::TITLE),
@@ -363,7 +368,7 @@ mod tests {
         // The laptop syncs the winner's manifest: no false rollback alarm,
         // and its own item is still there to upload.
         w.laptop
-            .sync_verified(&m2, &[w.records[&p].clone()], &[w.owner.public()])
+            .sync_verified(&m2, &[w.records[&p].clone()], &[w.owner.public()], u64::MAX)
             .unwrap();
         assert!(w.laptop.commit_accepted().is_err());
         assert!(w.laptop.get(&lid).is_some());
@@ -374,7 +379,8 @@ mod tests {
         w.laptop.commit_accepted().unwrap();
         // A replay of the older manifest is now refused.
         assert!(matches!(
-            w.laptop.sync_verified(&m2, &[], &[w.owner.public()]),
+            w.laptop
+                .sync_verified(&m2, &[], &[w.owner.public()], u64::MAX),
             Err(Error::Rollback(_))
         ));
     }

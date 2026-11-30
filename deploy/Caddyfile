@@ -21,6 +21,10 @@
 	}
 }
 
+(site_csp) {
+	header Content-Security-Policy "default-src 'self'; connect-src 'self' https://{$API_DOMAIN}; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+}
+
 (security_headers) {
 	header {
 		Strict-Transport-Security "max-age=63072000; includeSubDomains"
@@ -45,6 +49,7 @@
 	reverse_proxy 127.0.0.1:8080
 	handle_errors {
 		import security_headers
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
 		respond "{err.status_code}" {err.status_code}
 	}
 }
@@ -52,13 +57,15 @@
 # Static website from the repository's site/ folder.
 {$SITE_DOMAIN} {
 	import security_headers
-	header Content-Security-Policy "default-src 'self'; connect-src 'self' https://{$API_DOMAIN}; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	import site_csp
 	root * /srv/site
 	encode zstd gzip
 	try_files {path} {path}.html {path}/index.html
 	file_server
 	handle_errors {
+		# Error pages (the 404 page loads site.js) get the same CSP.
 		import security_headers
+		import site_csp
 		@page file /404.html
 		handle @page {
 			rewrite * /404.html

@@ -1,3 +1,22 @@
+# Search engines and AI search/answer tools may read the public pages.
+# Crawlers that only collect text to train AI models may not: our pages
+# should not be copied into training sets (robots.txt is a request, which
+# the large crawlers honour).
+User-agent: GPTBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: Bytespider
+User-agent: meta-externalagent
+User-agent: cohere-training-data-crawler
+User-agent: Diffbot
+User-agent: omgili
+Disallow: /
+
+# The waitlist pages carry noindex; crawlers must be allowed to fetch them
+# to see it, so nothing else is disallowed.
 User-agent: *
 Allow: /
 

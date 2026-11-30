@@ -1405,3 +1405,144 @@ async fn invitations_lapse_when_their_sender_leaves_the_vault() {
     let (_, inv) = s.get("/v1/invites", &guest.token).await;
     assert_eq!(inv["invites"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn unverified_members_cannot_remove_others_or_list_the_roster() {
+    let s = Srv::new();
+    let owner = signup(&s, "owner@example.com").await.device;
+    let mgr = signup(&s, "mgr@example.com").await.device;
+    let w = signup(&s, "w@example.com").await.device;
+    let (vid, _mv) = create_vault(&s, &owner).await;
+    // Both accept; neither has been verified and granted yet.
+    for (who, role) in [(&w, "writer"), (&mgr, "manager")] {
+        let (st, _) = s
+            .post(
+                &format!("/v1/vaults/{vid}/invites"),
+                Some(&owner.token),
+                json!({"email": who.email, "role": role}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (_, inv) = s.get("/v1/invites", &who.token).await;
+        let id = inv["invites"][0]["invite_id"].as_str().unwrap().to_string();
+        let (st, _) = s
+            .post(
+                &format!("/v1/invites/{id}/accept"),
+                Some(&who.token),
+                json!({}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    // A pending member sees only the owner (to check the safety number)
+    // and themselves, not the other members' emails.
+    let (st, ms) = s.get(&format!("/v1/vaults/{vid}/members"), &w.token).await;
+    assert_eq!(st, StatusCode::OK);
+    let emails: Vec<&str> = ms["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["email"].as_str().unwrap())
+        .collect();
+    assert!(emails.contains(&"owner@example.com"));
+    assert!(emails.contains(&"w@example.com"));
+    assert!(!emails.contains(&"mgr@example.com"));
+    // A pending manager cannot remove anyone else...
+    let (st, _) = s
+        .call(
+            Method::DELETE,
+            &format!("/v1/vaults/{vid}/members/{}", w.account.account_id()),
+            Some(&mgr.token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // ...but may still leave.
+    let (st, _) = s
+        .call(
+            Method::DELETE,
+            &format!("/v1/vaults/{vid}/members/{}", mgr.account.account_id()),
+            Some(&mgr.token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn invitations_do_not_outlive_the_manager_who_sent_them() {
+    let s = Srv::new();
+    let owner = signup(&s, "owner@example.com").await.device;
+    let mgr = signup(&s, "mgr@example.com").await.device;
+    let alt = signup(&s, "alt@example.com").await.device;
+    let alt2 = signup(&s, "alt2@example.com").await.device;
+    let (vid, mv) = create_vault(&s, &owner).await;
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/invites"),
+            Some(&owner.token),
+            json!({"email": mgr.email, "role": "manager"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (_, inv) = s.get("/v1/invites", &mgr.token).await;
+    let id = inv["invites"][0]["invite_id"].as_str().unwrap().to_string();
+    s.post(
+        &format!("/v1/invites/{id}/accept"),
+        Some(&mgr.token),
+        json!({}),
+    )
+    .await;
+    let g = owner
+        .account
+        .grant_vault(mv.clone(), mgr.account.public_keys())
+        .unwrap();
+    let (st, _) = s
+        .call(
+            Method::PUT,
+            &format!(
+                "/v1/vaults/{vid}/members/{}/grant",
+                mgr.account.account_id()
+            ),
+            Some(&owner.token),
+            Some(json!({"grant": b64(&g)})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    for e in [&alt.email, &alt2.email] {
+        let (st, _) = s
+            .post(
+                &format!("/v1/vaults/{vid}/invites"),
+                Some(&mgr.token),
+                json!({"email": e, "role": "writer"}),
+            )
+            .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+    // alt2 keeps the invite id, then the manager is demoted: invite gone.
+    let (_, inv) = s.get("/v1/invites", &alt2.token).await;
+    let alt2_invite = inv["invites"][0]["invite_id"].as_str().unwrap().to_string();
+    let (st, _) = s
+        .call(
+            Method::PUT,
+            &format!("/v1/vaults/{vid}/members/{}/role", mgr.account.account_id()),
+            Some(&owner.token),
+            Some(json!({"role": "reader"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, inv) = s.get("/v1/invites", &alt.token).await;
+    assert!(inv["invites"].as_array().unwrap().is_empty());
+    let (st, _) = s
+        .post(
+            &format!("/v1/invites/{alt2_invite}/accept"),
+            Some(&alt2.token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = s
+        .get(&format!("/v1/vaults/{vid}/members"), &alt2.token)
+        .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}

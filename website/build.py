@@ -87,6 +87,32 @@ def fake_cipher(seed, n):
 # ---------------------------------------------------------------------------
 
 
+ROBOTS = """# Search engines and AI search/answer tools may read the public pages.
+# Crawlers that only collect text to train AI models may not: our pages
+# should not be copied into training sets (robots.txt is a request, which
+# the large crawlers honour).
+User-agent: GPTBot
+User-agent: CCBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: Bytespider
+User-agent: meta-externalagent
+User-agent: cohere-training-data-crawler
+User-agent: Diffbot
+User-agent: omgili
+Disallow: /
+
+# The waitlist pages carry noindex; crawlers must be allowed to fetch them
+# to see it, so nothing else is disallowed.
+User-agent: *
+Allow: /
+
+Sitemap: {SITE}/sitemap.xml
+"""
+
+
 def jsonld(data):
     """A JSON-LD data block. Browsers never execute it, so the site's CSP
     (script-src 'self') does not apply; "</" is escaped so text cannot end it."""
@@ -759,9 +785,7 @@ def main():
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'
         f"{urls}\n</urlset>\n",
     )
-    # The waitlist pages carry noindex; crawlers must be allowed to fetch them
-    # to see it, so nothing is disallowed here.
-    write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: {SITE}/sitemap.xml\n")
+    write("robots.txt", ROBOTS.replace("{SITE}", SITE))
     write(
         ".well-known/security.txt",
         f"Contact: {REPORT}\nPolicy: {SITE}/security/#s10\nPreferred-Languages: en, ar\n"

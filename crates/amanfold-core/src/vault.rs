@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::{
     Error, FORMAT_VERSION, Result,
     aead::{self, Context, Envelope, KEY_LEN, SymmetricKey},
+    hlc::MAX_FORWARD_DRIFT_MS,
     item::Item,
     keys::{self, AccountKeys, PublicKeys, Sealed},
     manifest,
@@ -170,6 +171,12 @@ pub struct Vault {
     pending: Option<(u64, BTreeMap<Uuid, [u8; 32]>)>,
     /// Highest manifest sequence number accepted (rollback protection).
     last_seq: Option<u64>,
+    /// Items whose newest server record this device could not read or merge
+    /// (for example another member reused an item id with another kind, or
+    /// sent a record that does not decrypt). They are set aside instead of
+    /// failing the whole sync; their digest is kept so this device's
+    /// manifests still list the server's version and nothing is dropped.
+    quarantined: BTreeSet<Uuid>,
 }
 
 impl Vault {
@@ -183,6 +190,7 @@ impl Vault {
             base: BTreeMap::new(),
             pending: None,
             last_seq: None,
+            quarantined: BTreeSet::new(),
         }
     }
 
@@ -224,16 +232,39 @@ impl Vault {
         Ok(rec)
     }
 
+    /// Items set aside because their server record could not be read or
+    /// merged (see [`Vault::sync_verified`]). Apps should say so, so the
+    /// person can ask the vault's owner to check them.
+    pub fn quarantined(&self) -> impl Iterator<Item = &Uuid> {
+        self.quarantined.iter()
+    }
+
     /// Apply a record downloaded from the server. Returns a record to upload
-    /// if the local copy had changes the server did not.
-    pub fn apply_remote(&mut self, rec: &EncryptedRecord) -> Result<Option<EncryptedRecord>> {
-        let (remote, rik) = sync::decrypt_item(&self.key, rec)?;
+    /// if the local copy had changes the server did not. `now_ms` is this
+    /// device's clock: timestamps more than [`MAX_FORWARD_DRIFT_MS`] ahead of
+    /// it are pulled back first, so a member cannot pin a field (or the
+    /// trash flag) with a far-future edit.
+    pub fn apply_remote(
+        &mut self,
+        rec: &EncryptedRecord,
+        now_ms: u64,
+    ) -> Result<Option<EncryptedRecord>> {
+        let (mut remote, rik) = sync::decrypt_item(&self.key, rec)?;
+        let limit = now_ms.saturating_add(MAX_FORWARD_DRIFT_MS);
+        let clamped = remote.clamp_future(limit);
         // Merge and encrypt first: if either fails, the replica is unchanged.
         let (merged, upload) = match self.items.get(&remote.id()) {
+            None if clamped => {
+                let up = sync::encrypt_item(&self.key, &remote, &rik)?;
+                (remote, Some(up))
+            }
             None => (remote, None),
             Some((local, _)) => {
-                let merged = local.merge(&remote)?;
-                let upload = if merged != remote {
+                let mut merged = local.merge(&remote)?;
+                // Older local copies may hold far-future stamps from before
+                // this check existed.
+                let local_clamped = merged.clamp_future(limit);
+                let upload = if clamped || local_clamped || merged != remote {
                     Some(sync::encrypt_item(&self.key, &merged, &rik)?)
                 } else {
                     None
@@ -246,6 +277,7 @@ impl Vault {
             None => manifest::record_digest(rec),
         };
         self.digests.insert(merged.id(), digest);
+        self.quarantined.remove(&merged.id());
         self.items.insert(merged.id(), (merged, rik));
         Ok(upload)
     }
@@ -268,6 +300,15 @@ impl Vault {
             out.push(rec);
         }
         self.key = next;
+        // Rotation replaces every record on the server, so unreadable
+        // records set aside by sync are dropped with the old key.
+        for id in std::mem::take(&mut self.quarantined) {
+            if !self.items.contains_key(&id) {
+                self.digests.remove(&id);
+                self.confirmed.remove(&id);
+                self.base.remove(&id);
+            }
+        }
         Ok(out)
     }
 
@@ -323,6 +364,7 @@ impl Vault {
         manifest: &manifest::SignedManifest,
         changed: &[EncryptedRecord],
         trusted_writers: &[PublicKeys],
+        now_ms: u64,
     ) -> Result<Vec<EncryptedRecord>> {
         let body = manifest.verify(trusted_writers)?;
         if body.vault_id != self.key.id() {
@@ -371,13 +413,28 @@ impl Vault {
                 ));
             }
         }
+        // Every record here is listed in a manifest a trusted writer signed,
+        // so one that cannot be read or merged came from a member (or a
+        // buggy client), not the server. Set it aside rather than blocking
+        // sync for everyone; the local copy, if any, stays as it was.
         let mut uploads = Vec::new();
         for rec in changed {
-            if let Some(up) = self.apply_remote(rec)? {
-                uploads.push(up);
+            match self.apply_remote(rec, now_ms) {
+                Ok(Some(up)) => uploads.push(up),
+                Ok(None) => {}
+                Err(Error::Merge(_) | Error::Decrypt | Error::Malformed(_)) => {
+                    self.digests
+                        .insert(rec.item_id, manifest::record_digest(rec));
+                    self.quarantined.insert(rec.item_id);
+                }
+                Err(e) => return Err(e),
             }
         }
-        if body.entries.keys().any(|id| !self.items.contains_key(id)) {
+        if body
+            .entries
+            .keys()
+            .any(|id| !self.items.contains_key(id) && !self.quarantined.contains(id))
+        {
             return Err(Error::Rollback("server withheld an item"));
         }
         self.last_seq = Some(body.seq);
@@ -400,6 +457,8 @@ struct CacheBody {
     last_seq: Option<u64>,
     #[serde(default)]
     base: Vec<(Uuid, manifest::RecordDigest)>,
+    #[serde(default)]
+    quarantined: Vec<Uuid>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -450,6 +509,7 @@ impl Vault {
                 .iter()
                 .map(|(k, v)| (*k, manifest::RecordDigest(*v)))
                 .collect(),
+            quarantined: self.quarantined.iter().copied().collect(),
         };
         aead::seal(
             self.key.key(),
@@ -476,6 +536,7 @@ impl Vault {
         v.confirmed = body.confirmed.iter().copied().collect();
         v.last_seq = body.last_seq;
         v.base = body.base.iter().map(|(k, d)| (*k, d.0)).collect();
+        v.quarantined = body.quarantined.iter().copied().collect();
         Ok(v)
     }
 
@@ -514,7 +575,7 @@ mod tests {
         let mut v = Vault::new(vk.clone());
         let m = manifest::SignedManifest::sign(&vk, u64::MAX, BTreeMap::new(), &owner);
         assert!(matches!(
-            v.sync_verified(&m, &[], &[owner.public()]),
+            v.sync_verified(&m, &[], &[owner.public()], u64::MAX),
             Err(Error::Malformed(_))
         ));
         let mut v = Vault::new(VaultKey {
@@ -575,7 +636,7 @@ mod tests {
             Item::login("Bank", "eslam", "p0", "https://bank.example", pc.tick(1000)).unwrap();
         let id = item.id();
         let r1 = phone.save(item).unwrap();
-        assert!(laptop.apply_remote(&r1).unwrap().is_none());
+        assert!(laptop.apply_remote(&r1, u64::MAX).unwrap().is_none());
 
         // Offline edits on both.
         let mut a = phone.get(&id).unwrap().clone();
@@ -587,11 +648,11 @@ mod tests {
 
         // Server received phone's first. Laptop pulls it, merges, re-uploads.
         let up = laptop
-            .apply_remote(&ra)
+            .apply_remote(&ra, u64::MAX)
             .unwrap()
             .expect("laptop has newer username");
-        phone.apply_remote(&rb).unwrap();
-        phone.apply_remote(&up).unwrap();
+        phone.apply_remote(&rb, u64::MAX).unwrap();
+        phone.apply_remote(&up, u64::MAX).unwrap();
         let (p, l) = (phone.get(&id).unwrap(), laptop.get(&id).unwrap());
         assert_eq!(p, l);
         assert_eq!(p.get(fields::PASSWORD), Some("p1"));
@@ -655,7 +716,7 @@ mod tests {
         let _ = back.sign_manifest(&owner);
         back.commit_accepted().unwrap();
         assert!(matches!(
-            back.sync_verified(&m, &[], &[owner.public()]),
+            back.sync_verified(&m, &[], &[owner.public()], u64::MAX),
             Err(Error::Rollback(_))
         ));
         // Wrong key or tampering fails.
@@ -674,12 +735,12 @@ mod tests {
         let mut b = Vault::new(a.key().clone());
         let mut c = Clock::new(1);
         let rec = a.save(Item::note("a", "x", c.tick(1)).unwrap()).unwrap();
-        b.apply_remote(&rec).unwrap();
+        b.apply_remote(&rec, u64::MAX).unwrap();
         let old_ik = b.items.values().next().unwrap().1.clone();
         let recs = a.rotate().unwrap();
         assert!(b.rekey(a.key().clone()).is_ok());
         assert_ne!(b.items.values().next().unwrap().1, old_ik);
-        assert!(b.apply_remote(&recs[0]).unwrap().is_none());
+        assert!(b.apply_remote(&recs[0], u64::MAX).unwrap().is_none());
         assert_eq!(b.items().count(), 1);
         // Older or foreign keys are refused.
         let older = b.key().clone();
@@ -701,11 +762,109 @@ mod tests {
         let before = v.export_cache();
         let hostile = Item::with_id(id, crate::item::ItemKind::Login, c.tick(2));
         let rec = sync::encrypt_item(&vk, &hostile, &keys::new_symmetric_key()).unwrap();
-        assert!(matches!(v.apply_remote(&rec), Err(Error::Merge(_))));
+        assert!(matches!(
+            v.apply_remote(&rec, u64::MAX),
+            Err(Error::Merge(_))
+        ));
         assert!(matches!(v.save(hostile), Err(Error::Merge(_))));
         assert_eq!(v.get(&id).unwrap().get(fields::NOTES), Some("keep me"));
         let after = Vault::from_cache(vk.clone(), &v.export_cache()).unwrap();
         let orig = Vault::from_cache(vk, &before).unwrap();
         assert_eq!(after.digests, orig.digests);
+    }
+
+    #[test]
+    fn unmergeable_record_is_quarantined_not_blocking() {
+        let owner = AccountKeys::generate();
+        let vk = VaultKey::generate();
+        let mut v = Vault::new(vk.clone());
+        let mut c = Clock::new(1);
+        let note = Item::note("mine", "keep me", c.tick(1)).unwrap();
+        let id = note.id();
+        v.save(note).unwrap();
+        let good = Item::note("other", "fine", c.tick(2)).unwrap();
+        let good_id = good.id();
+        let good_rec = sync::encrypt_item(&vk, &good, &keys::new_symmetric_key()).unwrap();
+        // Another member reuses the id with another kind.
+        let hostile = Item::with_id(id, crate::item::ItemKind::Login, c.tick(3));
+        let bad_rec = sync::encrypt_item(&vk, &hostile, &keys::new_symmetric_key()).unwrap();
+        let entries: BTreeMap<Uuid, [u8; 32]> = [
+            (id, manifest::record_digest(&bad_rec)),
+            (good_id, manifest::record_digest(&good_rec)),
+        ]
+        .into();
+        let m = manifest::SignedManifest::sign(&vk, 1, entries.clone(), &owner);
+        v.sync_verified(&m, &[bad_rec, good_rec], &[owner.public()], 10)
+            .unwrap();
+        // The good item arrived, the local copy is untouched, the bad one is
+        // set aside, and the next manifest still lists the server's version.
+        assert!(v.get(&good_id).is_some());
+        assert_eq!(v.get(&id).unwrap().get(fields::NOTES), Some("keep me"));
+        assert_eq!(v.quarantined().collect::<Vec<_>>(), vec![&id]);
+        assert_eq!(v.digests, entries);
+        let back = Vault::from_cache(vk.clone(), &v.export_cache()).unwrap();
+        assert_eq!(back.quarantined().count(), 1);
+        // A later sync of the same manifest still passes.
+        let mut back = back;
+        back.sync_verified(&m, &[], &[owner.public()], 10).unwrap();
+    }
+
+    #[test]
+    fn unreadable_new_record_is_quarantined_and_dropped_on_rotation() {
+        let owner = AccountKeys::generate();
+        let vk = VaultKey::generate();
+        let mut v = Vault::new(vk.clone());
+        let mut c = Clock::new(1);
+        let it = Item::note("x", "y", c.tick(1)).unwrap();
+        let id = it.id();
+        // Encrypted under another vault's key: does not decrypt here.
+        let rec = sync::encrypt_item(&VaultKey::generate(), &it, &keys::new_symmetric_key())
+            .map(|mut r| {
+                r.item_id = id;
+                r
+            })
+            .unwrap();
+        let entries: BTreeMap<Uuid, [u8; 32]> = [(id, manifest::record_digest(&rec))].into();
+        let m = manifest::SignedManifest::sign(&vk, 1, entries, &owner);
+        v.sync_verified(&m, &[rec], &[owner.public()], 10).unwrap();
+        assert!(v.get(&id).is_none());
+        assert_eq!(v.quarantined().count(), 1);
+        v.rotate().unwrap();
+        assert_eq!(v.quarantined().count(), 0);
+        assert!(!v.digests.contains_key(&id));
+        assert!(!v.confirmed.contains(&id));
+    }
+
+    #[test]
+    fn far_future_remote_edit_is_clamped_and_reuploaded() {
+        let vk = VaultKey::generate();
+        let mut v = Vault::new(vk.clone());
+        let mut c = Clock::new(1);
+        let now = 1_000_000;
+        let item = Item::login("Bank", "u", "mine", "", c.tick(now)).unwrap();
+        let id = item.id();
+        v.save(item.clone()).unwrap();
+        let mut evil = item;
+        let far = Hlc {
+            millis: now + 365 * 86_400_000,
+            counter: 0,
+            device: 9,
+        };
+        evil.set(fields::PASSWORD, "pinned", far).unwrap();
+        let rec = sync::encrypt_item(&vk, &evil, &keys::new_symmetric_key()).unwrap();
+        let up = v.apply_remote(&rec, now).unwrap();
+        assert!(up.is_some(), "clamped copy is uploaded");
+        let f = &v.get(&id).unwrap().fields()[fields::PASSWORD];
+        assert!(f.modified.millis <= now + MAX_FORWARD_DRIFT_MS);
+        // An honest edit after the drift window wins again.
+        let mut mine = v.get(&id).unwrap().clone();
+        let later = Hlc {
+            millis: now + MAX_FORWARD_DRIFT_MS + 1,
+            counter: 0,
+            device: 1,
+        };
+        mine.set(fields::PASSWORD, "fixed", later).unwrap();
+        v.save(mine).unwrap();
+        assert_eq!(v.get(&id).unwrap().get(fields::PASSWORD), Some("fixed"));
     }
 }
