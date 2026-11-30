@@ -22,6 +22,10 @@ services:
       AMANFOLD_SITE_URL: ${AMANFOLD_SITE_URL:-https://amanfold.com}
       RUST_LOG: ${RUST_LOG:-info}
       SQLITE_TMPDIR: /tmp
+      # Admission control (docs/SERVER.md, "Traffic and capacity").
+      AMANFOLD_MAX_IN_FLIGHT: ${AMANFOLD_MAX_IN_FLIGHT:-256}
+      AMANFOLD_DB_READERS: ${AMANFOLD_DB_READERS:-4}
+      AMANFOLD_BLOCKING_THREADS: ${AMANFOLD_BLOCKING_THREADS:-32}
     secrets:
       - amanfold
     volumes:
@@ -34,8 +38,20 @@ services:
       - /tmp:size=64m,mode=1777
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 1g
+    # Hard ceilings, so Amanfold can never starve other sites on a shared
+    # server (TERMINAL): at most this much CPU and memory, a lower CPU share
+    # than default when the machine is busy, and first in line for the
+    # kernel's out-of-memory killer instead of the other sites.
+    cpus: ${AMANFOLD_CPUS:-1}
+    cpu_shares: 512
+    mem_limit: ${AMANFOLD_MEM:-1g}
+    memswap_limit: ${AMANFOLD_MEM:-1g}
+    oom_score_adj: 500
     pids_limit: 256
+    ulimits:
+      nofile: { soft: 8192, hard: 8192 }
+    # Time to finish requests in progress on `docker compose down` / update.
+    stop_grace_period: 30s
     logging: &logging
       driver: json-file
       options: { max-size: "10m", max-file: "5" }
@@ -63,6 +79,8 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 512m
     logging: *logging
 
   backup:
@@ -72,7 +90,15 @@ services:
     # Read the server-owned database and key file; cron changes to root.
     cap_add: [DAC_OVERRIDE, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
+    # Backups run in the background at low priority: small CPU and memory
+    # caps, a small CPU share, killed before anything else.
+    cpus: 0.5
+    cpu_shares: 128
+    mem_limit: 768m
+    memswap_limit: 768m
+    oom_score_adj: 800
     environment:
+      GOMAXPROCS: "1"
       RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:?set RESTIC_REPOSITORY in .env}
       RESTIC_PASSWORD_FILE: /run/secrets/restic
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}

@@ -73,8 +73,11 @@ corrupting a shared vault:
   and the grants in one transaction, and must give a new grant to exactly
   the remaining members with access.
 * **Limits**: 2 MiB per request except commits and rotations (64 MiB);
-  512 MiB of records per vault; 500 owned vaults per account; 50,000 records
-  per request.
+  40 MiB of records per vault (a rotation re-uploads the whole vault in one
+  request, base64 in JSON, so the vault must fit in 64 MiB with room to
+  spare); 256 MiB across all vaults an account owns; 500 owned vaults per
+  account; 50,000 records per request. See *Traffic and capacity* for
+  request budgets.
 * Every response has `Cache-Control: no-store`.
 
 ## API
@@ -233,7 +236,54 @@ target/release/amanfold-server serve
 | `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server: sign-up and recovery skip the email code (recovery still needs the recovery kit). |
 | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, used in waitlist email links. |
 | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser, e.g. `https://amanfold.com,https://www.amanfold.com`. Empty: no CORS. |
+| `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once. Past this the server answers `503 {"error":"busy"}` with `Retry-After: 2` immediately. |
+| `AMANFOLD_DB_READERS` | `4` | Read-only SQLite connections used beside the single writer. |
+| `AMANFOLD_THREADS` | CPUs available | Async worker threads. Follows the container's CPU limit by default. |
+| `AMANFOLD_BLOCKING_THREADS` | `32` | Threads for database work and checking uploads. |
 | `RUST_LOG` | `info` | Logs never contain request bodies, codes (outside dev mode) or tokens. |
+
+## Traffic and capacity
+
+Every request passes three checks before any handler runs
+(`src/traffic.rs`):
+
+| Check | Default | Answer when exceeded |
+| --- | --- | --- |
+| Requests per client address (IPv6: per /64) | 1,200 per minute | `429 rate_limited` |
+| Requests per session token (one device) | 600 per minute | `429 rate_limited` |
+| Requests in progress at once | 256 | `503 busy`, `Retry-After: 2` |
+| Time per request, body upload included | 120 s | `503 timeout`, `Retry-After: 2` |
+
+On top of those: upload volume per account (512 MiB of commits and
+rotations per hour), and the per-purpose limits on login, email and
+invitations listed above.
+
+How the server stays fast under load:
+
+* **Parallel reads.** SQLite runs in WAL mode with one writer connection
+  and `AMANFOLD_DB_READERS` read-only connections. Session checks (every
+  authenticated request), sync, vault lists, members and invitations all
+  run on readers, so they never wait for a write.
+* **Short writes.** A commit or rotation is checked (manifest signature,
+  CBOR, record digests) before the write lock is taken; the write itself
+  only re-checks that the vault has not moved on (compare-and-swap) and
+  stores the rows. A 15 MB import no longer stalls everyone else.
+* **Cheap polling.** `sync?since=N` with `N` equal to the current sequence
+  number skips the records query.
+* **Clean shutdown.** `SIGTERM` (what `docker stop` sends) lets requests in
+  progress finish (Compose allows 30 s).
+
+Load test (`tests/load.rs`, in process, 4 CPU cores, 16 accounts with 200
+items each, 64 clients at once: 70% vault lists, 25% syncs, 5% saves):
+
+| | Before | After |
+| --- | --- | --- |
+| Requests per second | about 3,150 | about 6,750 |
+| p95 latency | 41 ms | 23–29 ms |
+| p95 latency of reads during 15 MB imports | 148 ms | 21–24 ms |
+
+Run it with
+`cargo test -p amanfold-server --release --test load -- --ignored --nocapture`.
 
 ## Limits of this version
 
@@ -244,5 +294,6 @@ target/release/amanfold-server serve
   enforced; every account can share.
 * **No ownership transfer.** Deleting an account deletes the vaults it owns,
   including shared family vaults.
-* **Sync is not paginated**; a vault is sent whole on first sync.
+* **Sync is not paginated**; a vault is sent whole on first sync, and every
+  sync returns the full signed manifest, even when nothing changed.
 * **No push notifications**; devices poll `GET /v1/vaults`.

@@ -267,7 +267,7 @@ pub async fn create(
 /// `GET /v1/vaults`: vaults the caller belongs to.
 pub async fn list(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             // One query: devices poll this, so no per-vault lookups.
             let mut s = c.prepare(
                 "SELECT v.id, m.role, m.active, v.owner_id, v.epoch, v.seq, v.bytes, v.needs_rotation
@@ -306,7 +306,7 @@ pub async fn list(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
 /// the newest key).
 pub async fn get(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             let (row, role, active) = require_member(c, &id, &a.account_id, false)?;
             let mut s = c.prepare(
                 "SELECT epoch, body FROM grants WHERE vault_id = ?1 AND account_id = ?2 ORDER BY epoch",
@@ -341,14 +341,18 @@ pub async fn sync(
 ) -> ApiResult<Json<Value>> {
     let since = q.since.unwrap_or(0).min(i64::MAX as u64) as i64;
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             let (row, _, _) = require_member(c, &id, &a.account_id, true)?;
-            let mut s = c.prepare(
-                "SELECT record FROM records WHERE vault_id = ?1 AND seq > ?2 ORDER BY item_id",
-            )?;
-            let records = s
-                .query_map(params![id.as_bytes(), since], |r| Ok(B64(r.get(0)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
+            // Up to date (the common case when a device polls): no records.
+            let records = if since >= row.seq as i64 {
+                Vec::new()
+            } else {
+                let mut s = c.prepare_cached(
+                    "SELECT record FROM records WHERE vault_id = ?1 AND seq > ?2 ORDER BY item_id",
+                )?;
+                s.query_map(params![id.as_bytes(), since], |r| Ok(B64(r.get(0)?)))?
+                    .collect::<Result<Vec<_>, _>>()?
+            };
             Ok(json!({
                 "epoch": row.epoch,
                 "seq": row.seq,
@@ -370,6 +374,98 @@ pub struct CommitReq {
     records: Vec<B64>,
 }
 
+/// What a write is checked against, read before the write starts.
+struct Before {
+    row: store::VaultRow,
+    role: Role,
+    me: PublicKeys,
+}
+
+/// Charge an upload to the account's volume budget (whole MiB, rounded up).
+fn charge_upload(
+    st: &AppState,
+    a: &Authed,
+    manifest: &B64,
+    records: &[B64],
+    grants: &[B64],
+) -> ApiResult<()> {
+    let bytes: usize = manifest.0.len()
+        + records.iter().map(|r| r.0.len()).sum::<usize>()
+        + grants.iter().map(|g| g.0.len()).sum::<usize>();
+    let mib = bytes.div_ceil(1024 * 1024).max(1);
+    st.limiter.hit_n(
+        &format!("upload-mib:{}", a.account_id),
+        st.cfg.limits.upload_mib_account,
+        u32::try_from(mib).unwrap_or(u32::MAX),
+    )
+}
+
+/// Read the vault and the caller's keys (on a reader), then check the
+/// upload (signatures, CBOR, digests) on a blocking thread holding no
+/// database lock. Only the short write that follows takes the writer, so
+/// a large upload never stalls everyone else's requests.
+async fn prepare<T, F>(st: &AppState, a: Authed, id: Uuid, check: F) -> ApiResult<(Before, T)>
+where
+    T: Send + 'static,
+    F: FnOnce(&Before) -> ApiResult<T> + Send + 'static,
+{
+    let before = st
+        .read(move |c| {
+            let (row, role, _) = require_member(c, &id, &a.account_id, true)?;
+            let me = caller_keys(c, &a.account_id)?;
+            Ok(Before { row, role, me })
+        })
+        .await?;
+    tokio::task::spawn_blocking(move || {
+        let t = check(&before)?;
+        Ok((before, t))
+    })
+    .await
+    .map_err(|e| ApiError::Internal(format!("check task: {e}")))?
+}
+
+/// Inside the write transaction: the vault must be exactly as it was when
+/// the upload was checked (compare-and-swap), and the caller still a
+/// member with the same role.
+fn still_current(
+    c: &Connection,
+    id: &Uuid,
+    a: &Authed,
+    before: &Before,
+) -> ApiResult<store::VaultRow> {
+    let (row, role, _) = require_member(c, id, &a.account_id, true)?;
+    if role != before.role {
+        return Err(ApiError::Conflict { seq: row.seq });
+    }
+    if row.seq != before.row.seq || row.epoch != before.row.epoch {
+        return Err(ApiError::Conflict { seq: row.seq });
+    }
+    Ok(row)
+}
+
+/// The vault's new size must fit both the vault and the owner's account
+/// quota (all vaults the owner holds, shared ones included).
+fn check_quota(
+    c: &Connection,
+    cfg: &crate::Config,
+    id: &Uuid,
+    owner: &Uuid,
+    bytes: u64,
+) -> ApiResult<()> {
+    if bytes > cfg.max_vault_bytes {
+        return Err(ApiError::TooLarge("vault storage limit reached"));
+    }
+    let others: i64 = c.query_row(
+        "SELECT coalesce(sum(bytes), 0) FROM vaults WHERE owner_id = ?1 AND id != ?2",
+        params![owner.as_bytes(), id.as_bytes()],
+        |r| r.get(0),
+    )?;
+    if (others.max(0) as u64).saturating_add(bytes) > cfg.max_account_bytes {
+        return Err(ApiError::TooLarge("account storage limit reached"));
+    }
+    Ok(())
+}
+
 /// `POST /v1/vaults/{id}/commit`: upload changed records and the new signed
 /// manifest atomically. The manifest's sequence number must be exactly one
 /// more than the stored one; otherwise `409 conflict` with the current
@@ -380,29 +476,33 @@ pub async fn commit(
     Path(id): Path<Uuid>,
     Json(req): Json<CommitReq>,
 ) -> ApiResult<Json<Value>> {
-    let max_bytes = st.cfg.max_vault_bytes;
+    charge_upload(&st, &a, &req.manifest, &req.records, &[])?;
+    let (before, (m, canon, uploads)) = prepare(&st, a, id, move |b| {
+        if !b.role.can_write() {
+            return Err(ApiError::Forbidden("read-only member"));
+        }
+        let (m, canon) = parse_manifest(&req.manifest.0, &id, b.row.epoch, b.row.seq, &b.me)?;
+        let uploads = parse_records(&req.records, &id, &m)?;
+        Ok((m, canon, uploads))
+    })
+    .await?;
+    let cfg = st.cfg.clone();
     let seq = st
         .db(move |c| {
             let tx = c.transaction()?;
-            let (row, role, _) = require_member(&tx, &id, &a.account_id, true)?;
-            if !role.can_write() {
-                return Err(ApiError::Forbidden("read-only member"));
-            }
-            let me = caller_keys(&tx, &a.account_id)?;
-            let (m, canon) = parse_manifest(&req.manifest.0, &id, row.epoch, row.seq, &me)?;
-            let uploads = parse_records(&req.records, &id, &m)?;
+            let row = still_current(&tx, &id, &a, &before)?;
             let seq = m.body.seq;
-            for u in &uploads {
-                tx.execute(
+            {
+                let mut put = tx.prepare_cached(
                     "INSERT INTO records (vault_id, item_id, seq, digest, record) VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (vault_id, item_id) DO UPDATE SET seq = ?3, digest = ?4, record = ?5",
-                    params![id.as_bytes(), u.item_id.as_bytes(), seq as i64, u.digest.to_vec(), u.bytes],
                 )?;
+                for u in &uploads {
+                    put.execute(params![id.as_bytes(), u.item_id.as_bytes(), seq as i64, u.digest.to_vec(), u.bytes])?;
+                }
             }
             let bytes = check_stored_matches(&tx, &id, &m)?;
-            if bytes > max_bytes {
-                return Err(ApiError::TooLarge("vault storage limit reached"));
-            }
+            check_quota(&tx, &cfg, &id, &row.owner_id, bytes)?;
             tx.execute(
                 "UPDATE vaults SET seq = ?1, manifest = ?2, bytes = ?3 WHERE id = ?4",
                 params![seq as i64, canon, bytes as i64, id.as_bytes()],
@@ -435,21 +535,51 @@ pub async fn rotate(
     Path(id): Path<Uuid>,
     Json(req): Json<RotateReq>,
 ) -> ApiResult<Json<Value>> {
-    let max_bytes = st.cfg.max_vault_bytes;
+    charge_upload(&st, &a, &req.manifest, &req.records, &req.grants)?;
+    let (before, (m, canon, uploads, grants)) = prepare(&st, a, id, move |b| {
+        if !b.role.can_manage() {
+            return Err(ApiError::Forbidden(
+                "only owners and managers rotate the key",
+            ));
+        }
+        let new_epoch = b.row.epoch + 1;
+        let (m, canon) = parse_manifest(&req.manifest.0, &id, new_epoch, b.row.seq, &b.me)?;
+        let uploads = parse_records(&req.records, &id, &m)?;
+        if uploads.len() != m.body.entries.len() {
+            return Err(ApiError::BadRequest("rotation must re-upload every record"));
+        }
+        // Every item the vault had must still be there.
+        if let Some(old) = &b.row.manifest {
+            let old: SignedManifest = from_cbor(old)?;
+            if old
+                .body
+                .entries
+                .keys()
+                .any(|k| !m.body.entries.contains_key(k))
+            {
+                return Err(ApiError::BadRequest("rotation dropped an item"));
+            }
+        }
+        // Grants keyed by the recipient's canonical public keys.
+        let mut grants = BTreeMap::new();
+        for g in &req.grants {
+            let (g, canon) = parse_grant(&g.0, &id, new_epoch, &b.me)?;
+            if grants
+                .insert(to_cbor(&g.recipient).to_vec(), canon)
+                .is_some()
+            {
+                return Err(ApiError::BadRequest("two grants for one member"));
+            }
+        }
+        Ok((m, canon, uploads, grants))
+    })
+    .await?;
+    let cfg = st.cfg.clone();
     let (epoch, seq) = st
         .db(move |c| {
             let tx = c.transaction()?;
-            let (row, role, _) = require_member(&tx, &id, &a.account_id, true)?;
-            if !role.can_manage() {
-                return Err(ApiError::Forbidden("only owners and managers rotate the key"));
-            }
-            let me = caller_keys(&tx, &a.account_id)?;
+            let row = still_current(&tx, &id, &a, &before)?;
             let new_epoch = row.epoch + 1;
-            let (m, canon) = parse_manifest(&req.manifest.0, &id, new_epoch, row.seq, &me)?;
-            let uploads = parse_records(&req.records, &id, &m)?;
-            if uploads.len() != m.body.entries.len() {
-                return Err(ApiError::BadRequest("rotation must re-upload every record"));
-            }
             // Remaining members with access must each get exactly one grant.
             let mut s = tx.prepare(
                 "SELECT m.account_id, a.public_keys FROM members m JOIN accounts a ON a.id = m.account_id
@@ -464,40 +594,31 @@ pub async fn rotate(
                 members.insert(to_cbor(&pk).to_vec(), acc);
             }
             drop(s);
-            let mut grants = BTreeMap::new();
-            for g in &req.grants {
-                let (g, canon) = parse_grant(&g.0, &id, new_epoch, &me)?;
+            let mut by_account = BTreeMap::new();
+            for (recipient, g) in grants {
                 let acc = members
-                    .get(to_cbor(&g.recipient).as_slice())
+                    .get(&recipient)
                     .ok_or(ApiError::BadRequest("grant for someone who is not a member"))?;
-                if grants.insert(*acc, canon).is_some() {
+                if by_account.insert(*acc, g).is_some() {
                     return Err(ApiError::BadRequest("two grants for one member"));
                 }
             }
-            if grants.len() != members.len() {
+            if by_account.len() != members.len() {
                 return Err(ApiError::BadRequest("every remaining member needs a new grant"));
             }
             tx.execute("DELETE FROM records WHERE vault_id = ?1", params![id.as_bytes()])?;
             let seq = m.body.seq;
-            for u in &uploads {
-                tx.execute(
+            {
+                let mut put = tx.prepare_cached(
                     "INSERT INTO records (vault_id, item_id, seq, digest, record) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id.as_bytes(), u.item_id.as_bytes(), seq as i64, u.digest.to_vec(), u.bytes],
                 )?;
-            }
-            // Every item the vault had must still be there (checked against
-            // the old manifest's entries via the new one).
-            if let Some(old) = &row.manifest {
-                let old: SignedManifest = from_cbor(old)?;
-                if old.body.entries.keys().any(|k| !m.body.entries.contains_key(k)) {
-                    return Err(ApiError::BadRequest("rotation dropped an item"));
+                for u in &uploads {
+                    put.execute(params![id.as_bytes(), u.item_id.as_bytes(), seq as i64, u.digest.to_vec(), u.bytes])?;
                 }
             }
             let bytes = check_stored_matches(&tx, &id, &m)?;
-            if bytes > max_bytes {
-                return Err(ApiError::TooLarge("vault storage limit reached"));
-            }
-            for (acc, g) in &grants {
+            check_quota(&tx, &cfg, &id, &row.owner_id, bytes)?;
+            for (acc, g) in &by_account {
                 tx.execute(
                     "INSERT INTO grants (vault_id, account_id, epoch, body) VALUES (?1, ?2, ?3, ?4)",
                     params![id.as_bytes(), acc.as_bytes(), new_epoch as i64, g],
