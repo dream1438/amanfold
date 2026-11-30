@@ -42,6 +42,8 @@ class AmanfoldApp : Application() {
             config = ClientConfig(
                 deviceName = "Amanfold for Android (${Build.MANUFACTURER} ${Build.MODEL})",
                 allowLocalHttp = BuildConfig.ALLOW_LOCAL_HTTP,
+                // OPAQUE public key of the live server (made 2026-11-30).
+                pinnedServerKeys = mapOf("https://api.amanfold.com" to "HrQD0uUFBMx2bVSXXHIRQLiUVBrzwXObKbJok-hwgH8"),
             ),
         )
         if (!quickKeys.hasKey()) vault.disableQuickUnlock()

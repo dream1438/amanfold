@@ -43,7 +43,10 @@ import type {
 } from "../shared/types.ts";
 
 /** Pinned OPAQUE public keys of servers this build trusts without asking. */
-const PINNED: Record<string, string> = {};
+const PINNED: Record<string, string> = {
+  // Live server, keys made 2026-11-30. Restore secrets from backup; never regenerate.
+  "https://api.amanfold.com": "HrQD0uUFBMx2bVSXXHIRQLiUVBrzwXObKbJok-hwgH8",
+};
 
 /** Field that marks the hidden item holding a shared vault's name and kind. */
 export const VAULT_INFO = "custom:amanfold.vault";
