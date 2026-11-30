@@ -445,7 +445,7 @@ pub async fn prelogin(
     st.limiter
         .hit(&format!("prelogin-ip:{}", ip.0), st.cfg.limits.prelogin_ip)?;
     let e = email.clone();
-    let found = st.db(move |c| account_by_email(c, &e)).await?;
+    let found = st.read(move |c| account_by_email(c, &e)).await?;
     let pre = match found {
         Some((_, b, _)) => from_cbor::<AccountBundle>(&b)?.prelogin(),
         None => auth::fake_prelogin(&st.secrets.prelogin, &email),
@@ -474,7 +474,7 @@ pub async fn login_start(
     st.limiter
         .hit(&format!("login-email:{email}"), st.cfg.limits.login_email)?;
     let e = email.clone();
-    let found = st.db(move |c| account_by_email(c, &e)).await?;
+    let found = st.read(move |c| account_by_email(c, &e)).await?;
     let (account_id, credential_id, record) = match found {
         Some((id, _, rec)) => (Some(id), id, Some(rec)),
         None => (
@@ -575,7 +575,7 @@ pub async fn login_finish(
 /// `GET /v1/sessions`: this account's signed-in devices.
 pub async fn list_sessions(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
     let rows = st
-        .db(move |c| {
+        .read(move |c| {
             let mut s = c.prepare(
                 "SELECT id, device_name, created_at, last_used FROM sessions WHERE account_id = ?1 ORDER BY created_at",
             )?;
@@ -637,7 +637,7 @@ pub async fn revoke_session(
 /// `GET /v1/account`: the account bundle and email.
 pub async fn get_account(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
     let (email, bundle) = st
-        .db(move |c| {
+        .read(move |c| {
             Ok(c.query_row(
                 "SELECT email, bundle FROM accounts WHERE id = ?1",
                 params![a.account_id.as_bytes()],
@@ -711,7 +711,7 @@ pub async fn password_finish(
     let (new, canon) = parse_bundle(&req.bundle.0)?;
     let record = auth::server_registration_finish(&req.upload.0)?;
     let id = a.account_id;
-    let old = st.db(move |c| load_bundle(c, &id)).await?;
+    let old = st.read(move |c| load_bundle(c, &id)).await?;
     check_replacement(&old, &new)?;
     redeem_challenge(
         &st,
@@ -756,7 +756,7 @@ pub async fn rotate_recovery_code(
 ) -> ApiResult<StatusCode> {
     let (new, canon) = parse_bundle(&req.bundle.0)?;
     let id = a.account_id;
-    let old = st.db(move |c| load_bundle(c, &id)).await?;
+    let old = st.read(move |c| load_bundle(c, &id)).await?;
     check_replacement(&old, &new)?;
     if new.kdf != old.kdf || new.salt != old.salt || new.keys_by_password != old.keys_by_password {
         return Err(ApiError::BadRequest("only the recovery copy may change"));
@@ -795,7 +795,7 @@ pub async fn delete_account(
     Json(req): Json<ProofReq>,
 ) -> ApiResult<StatusCode> {
     let id = a.account_id;
-    let old = st.db(move |c| load_bundle(c, &id)).await?;
+    let old = st.read(move |c| load_bundle(c, &id)).await?;
     redeem_challenge(
         &st,
         &id,

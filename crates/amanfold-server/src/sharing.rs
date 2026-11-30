@@ -118,7 +118,7 @@ pub async fn vault_invites(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             let (_, role, _) = require_member(c, &id, &a.account_id, true)?;
             if !role.can_manage() {
                 return Err(ApiError::Forbidden("only owners and managers see invitations"));
@@ -147,7 +147,7 @@ pub async fn vault_invites(
 /// trusting the grant they will send.
 pub async fn my_invites(State(st): St, a: Authed) -> ApiResult<Json<Value>> {
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             let (_, email) =
                 store::account_keys(c, &a.account_id)?.ok_or(ApiError::Unauthorized)?;
             let mut s = c.prepare(
@@ -255,7 +255,7 @@ pub async fn delete_invite(
 /// the keys of verified writers as `trusted_writers` when syncing.
 pub async fn members(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResult<Json<Value>> {
     let v = st
-        .db(move |c| {
+        .read(move |c| {
             let (_, _, active) = require_member(c, &id, &a.account_id, false)?;
             // A member who has not been verified and granted yet sees only
             // the owner and managers (whose safety numbers they compare),

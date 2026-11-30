@@ -20,6 +20,10 @@
 //! | `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server. |
 //! | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, for links in waitlist emails. |
 //! | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser. |
+//! | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once; more get `503 busy` straight away. |
+//! | `AMANFOLD_DB_READERS` | `4` | Read-only database connections beside the writer. |
+//! | `AMANFOLD_THREADS` | CPUs allowed | Worker threads for requests. |
+//! | `AMANFOLD_BLOCKING_THREADS` | `32` | Threads for database work and upload checks. |
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -28,6 +32,41 @@ use amanfold_server::{
     mail::{LogMailer, Mailer, SmtpMailer},
     store, wire,
 };
+
+fn number(k: &str, default: usize) -> usize {
+    match env(k) {
+        None => default,
+        Some(v) => v
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or_else(|| fail(format!("{k}: expected a positive number"))),
+    }
+}
+
+/// Resolves on Ctrl-C or SIGTERM (what `docker stop` sends), so requests
+/// in progress finish before the process exits.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+    }
+    tracing::info!("shutting down: finishing requests in progress");
+}
 
 fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
@@ -113,6 +152,8 @@ fn serve() {
                     .collect()
             })
             .unwrap_or_default(),
+        max_in_flight: number("AMANFOLD_MAX_IN_FLIGHT", Config::default().max_in_flight),
+        db_readers: number("AMANFOLD_DB_READERS", Config::default().db_readers),
         ..Config::default()
     };
 
@@ -129,14 +170,20 @@ fn serve() {
     };
 
     let db_path = env("AMANFOLD_DB").unwrap_or_else(|| "amanfold.db".into());
-    let db = store::open(&db_path).unwrap_or_else(|e| fail(format!("database {db_path}: {e}")));
     let addr: SocketAddr = env("AMANFOLD_LISTEN")
         .unwrap_or_else(|| "127.0.0.1:8080".into())
         .parse()
         .unwrap_or_else(|e| fail(format!("AMANFOLD_LISTEN: {e}")));
 
-    let state = AppState::new(cfg, secrets, db, mailer);
-    let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fail(e));
+    let state = AppState::open(cfg, secrets, &db_path, mailer)
+        .unwrap_or_else(|e| fail(format!("database {db_path}: {e}")));
+    let mut rt = tokio::runtime::Builder::new_multi_thread();
+    rt.enable_all()
+        .max_blocking_threads(number("AMANFOLD_BLOCKING_THREADS", 32));
+    if env("AMANFOLD_THREADS").is_some() {
+        rt.worker_threads(number("AMANFOLD_THREADS", 1));
+    }
+    let rt = rt.build().unwrap_or_else(|e| fail(e));
     rt.block_on(async move {
         amanfold_server::spawn_purge(state.clone());
         let listener = tokio::net::TcpListener::bind(addr)
@@ -147,9 +194,7 @@ fn serve() {
             listener,
             app(state).into_make_service_with_connect_info::<SocketAddr>(),
         )
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .unwrap_or_else(|e| fail(e));
     });

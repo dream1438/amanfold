@@ -40,6 +40,14 @@ pub struct Limits {
     pub invites_account: Rule,
     /// Waitlist confirmation emails per day across all addresses.
     pub waitlist_global: Rule,
+    /// Requests of any kind per client address (IPv6: per /64). Generous:
+    /// a household or office behind one address shares it.
+    pub api_ip: Rule,
+    /// Requests per session token (one signed-in device).
+    pub api_token: Rule,
+    /// Upload volume per account, in MiB of request body (commits and key
+    /// rotations), so one account cannot saturate disk and bandwidth.
+    pub upload_mib_account: Rule,
 }
 
 impl Default for Limits {
@@ -53,6 +61,9 @@ impl Default for Limits {
             verify_ip: Rule::new(30, 300),
             invites_account: Rule::new(50, 86_400),
             waitlist_global: Rule::new(1000, 86_400),
+            api_ip: Rule::new(1200, 60),
+            api_token: Rule::new(600, 60),
+            upload_mib_account: Rule::new(512, 3600),
         }
     }
 }
@@ -91,6 +102,12 @@ pub struct RateLimiter {
 impl RateLimiter {
     /// Count one hit for `key`; fails once the rule's budget is spent.
     pub fn hit(&self, key: &str, rule: Rule) -> Result<(), ApiError> {
+        self.hit_n(key, rule, 1)
+    }
+
+    /// Count `cost` hits for `key` at once (for budgets measured in bytes).
+    /// Fails, counting nothing, if they do not all fit in what is left.
+    pub fn hit_n(&self, key: &str, rule: Rule, cost: u32) -> Result<(), ApiError> {
         let now = now_secs();
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         if map.len() >= MAX_KEYS && !map.contains_key(key) {
@@ -124,10 +141,10 @@ impl RateLimiter {
             w.start = now;
             w.hits = 0;
         }
-        if w.blocked() {
+        if w.blocked() || w.hits.saturating_add(cost) > w.rule.max {
             return Err(ApiError::RateLimited);
         }
-        w.hits += 1;
+        w.hits += cost;
         Ok(())
     }
 
@@ -149,6 +166,16 @@ mod tests {
         assert!(l.hit("a", r).is_ok());
         assert!(l.hit("a", r).is_err());
         assert!(l.hit("b", r).is_ok());
+    }
+
+    #[test]
+    fn weighted_hits_must_fit_the_remaining_budget() {
+        let l = RateLimiter::default();
+        let r = Rule::new(10, 60);
+        assert!(l.hit_n("a", r, 6).is_ok());
+        assert!(l.hit_n("a", r, 5).is_err());
+        assert!(l.hit_n("a", r, 4).is_ok());
+        assert!(l.hit("a", r).is_err());
     }
 
     #[test]
