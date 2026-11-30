@@ -384,16 +384,25 @@ impl Account {
             .grant_vault(vault.0.clone(), recipient_public_keys)
             .map_err(err)
     }
-    /// Move a vault to a newer key from a new grant.
+    /// Move a vault to a newer key from a new grant, taken only together
+    /// with the vault's current manifest that uses and proves it.
     #[wasm_bindgen(js_name = acceptRotation)]
     pub fn accept_rotation(
         &self,
         vault: &LocalVault,
         grant: Vec<u8>,
         granter_public_keys: Vec<u8>,
+        manifest: Vec<u8>,
+        trusted_writers: Array,
     ) -> JsResult<()> {
         self.0
-            .accept_rotation(vault.0.clone(), grant, granter_public_keys)
+            .accept_rotation(
+                vault.0.clone(),
+                grant,
+                granter_public_keys,
+                manifest,
+                byte_list(trusted_writers)?,
+            )
             .map_err(err)
     }
     /// Turn on quick unlock for this browser session.

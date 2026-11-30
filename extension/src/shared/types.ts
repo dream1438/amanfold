@@ -168,7 +168,7 @@ export interface FillResult {
   /** Fields found but not filled because they were hidden or covered. */
   skippedHidden: number;
   /** Frames from other sites that hold card fields and need a yes first. */
-  needsConfirm?: { frameId: number; host: string }[];
+  needsConfirm?: { frameId: number; host: string; key: string }[];
   /** Fields in frames from another site, never filled for logins. */
   blockedFrames?: string[];
 }
@@ -190,9 +190,10 @@ export type Req =
   | { type: "create"; kind: ItemKind; fields: FieldInput[]; vaultId?: string }
   | { type: "update"; id: string; set: FieldInput[]; remove: string[] }
   | { type: "trash"; id: string; trashed: boolean }
-  | { type: "fill"; tabId: number; itemId: string; confirmFrames?: number[]; anySite?: boolean }
+  | { type: "fill"; tabId: number; itemId: string; confirmFrames?: string[]; anySite?: boolean }
   | { type: "pendingSave"; tabId: number; action: "save" | "dismiss"; nonce: string }
   | { type: "totp"; secret: string }
+  | { type: "copied" }
   | { type: "generate"; rules?: PasswordRules; words?: number }
   | { type: "cardInfo"; number: string }
   | { type: "settings"; set: Partial<Settings> }

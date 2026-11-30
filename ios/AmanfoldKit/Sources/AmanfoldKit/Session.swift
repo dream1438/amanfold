@@ -650,12 +650,24 @@ public final class AmanfoldSession: ObservableObject {
         guard var sv = s.vaults[id], let v = o.vaults[id] else { return }
         let r = try await api.get("/v1/vaults/\(id)/sync?since=\(sv.seq)")
         if (r.int64("epoch") ?? 0) > Int64(v.epoch()) {
-            // Someone removed a member and moved the vault to a new key.
+            // Someone removed a member and moved the vault to a new key. Only
+            // an owner or manager whose safety number was compared may do
+            // that, and the core takes the key only together with the vault's
+            // manifest, signed by a verified writer and proving that exact key.
             let grant = try await newestGrant(api, id)
             let granterKeys = try grantGranter(grant: try B64.decode(grant))
             let granter = B64.encode(granterKeys)
-            if !trusted(o, s, granter) { throw AmanfoldError.BadSignature }
-            try o.account.acceptRotation(vault: v, grant: try B64.decode(grant), granterPublicKeys: granterKeys)
+            var mayRotate = granter == o.meB64
+            if !mayRotate && trusted(o, s, granter) {
+                mayRotate = try await memberRows(api, id).contains { m in
+                    m.bool("active") && m.str("public_keys") == granter && Role.of(m.str("role")).canManage
+                }
+            }
+            guard mayRotate, let current = r["manifest"] as? String else { throw AmanfoldError.BadSignature }
+            try o.account.acceptRotation(
+                vault: v, grant: try B64.decode(grant), granterPublicKeys: granterKeys,
+                manifest: try B64.decode(current), trustedWriters: try writers(o, s)
+            )
             sv.grant = grant
             sv.granter = granter == o.meB64 ? "" : granter
         }

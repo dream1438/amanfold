@@ -26,6 +26,8 @@ const PW: &str = "correct horse battery staple";
 struct Srv {
     app: Router,
     state: Arc<AppState>,
+    /// Client address sent as `X-Forwarded-For` (needs `trust_proxy`).
+    client: std::sync::Mutex<Option<String>>,
     mail: Arc<MemoryMailer>,
     pin: Vec<u8>,
 }
@@ -43,6 +45,7 @@ impl Srv {
         Self {
             app: app(state.clone()),
             state,
+            client: Default::default(),
             mail,
             pin,
         }
@@ -57,6 +60,7 @@ impl Srv {
         Self {
             app: app(state.clone()),
             state,
+            client: Default::default(),
             mail,
             pin,
         }
@@ -72,6 +76,9 @@ impl Srv {
         let mut req = Request::builder().method(method).uri(path);
         if let Some(t) = token {
             req = req.header("authorization", format!("Bearer {}", b64(t)));
+        }
+        if let Some(ip) = self.client.lock().unwrap().clone() {
+            req = req.header("x-forwarded-for", ip);
         }
         let req = match body {
             Some(b) => req
@@ -545,6 +552,33 @@ async fn login_attempts_are_rate_limited_per_email() {
 }
 
 #[tokio::test]
+async fn guessing_from_one_place_does_not_lock_the_owner_out() {
+    let s = Srv::with(Config {
+        trust_proxy: true,
+        ..Config::default()
+    });
+    let su = signup(&s, "lock@example.com").await;
+    // Successful logins give their attempt back: more than the budget is fine.
+    for _ in 0..12 {
+        login(&s, "lock@example.com", &su.secret_key).await;
+    }
+    // Someone guessing from one address uses up that address's budget...
+    *s.client.lock().unwrap() = Some("198.51.100.7".into());
+    for _ in 0..10 {
+        let _ = try_login(&s, "lock@example.com", "not the password!", &su.secret_key).await;
+    }
+    assert_eq!(
+        try_login(&s, "lock@example.com", PW, &su.secret_key)
+            .await
+            .err(),
+        Some(StatusCode::TOO_MANY_REQUESTS)
+    );
+    // ...but the owner, elsewhere, still gets in.
+    *s.client.lock().unwrap() = Some("203.0.113.9".into());
+    login(&s, "lock@example.com", &su.secret_key).await;
+}
+
+#[tokio::test]
 async fn server_rejects_inconsistent_or_unauthorised_uploads() {
     let s = Srv::new();
     let owner = signup(&s, "f@example.com").await.device;
@@ -844,8 +878,30 @@ async fn family_sharing_roles_removal_and_rotation() {
     assert_eq!(info["needs_rotation"], json!(false));
     let newest = info["grants"].as_array().unwrap().last().unwrap();
     assert_eq!(newest["epoch"], json!(1));
+    let (_, now) = s
+        .get(&format!("/v1/vaults/{vid}/sync?since=0"), &kid.token)
+        .await;
+    // The new key is taken only with the manifest that proves it, from a
+    // trusted writer: not with an empty writer list.
+    assert!(
+        kid.account
+            .accept_rotation(
+                kv.clone(),
+                bytes(&newest["grant"]),
+                mum_keys.clone(),
+                bytes(&now["manifest"]),
+                vec![],
+            )
+            .is_err()
+    );
     kid.account
-        .accept_rotation(kv.clone(), bytes(&newest["grant"]), mum_keys.clone())
+        .accept_rotation(
+            kv.clone(),
+            bytes(&newest["grant"]),
+            mum_keys.clone(),
+            bytes(&now["manifest"]),
+            vec![mum_keys.clone()],
+        )
         .unwrap();
     sync(&s, &kid, &kv, std::slice::from_ref(&mum_keys))
         .await

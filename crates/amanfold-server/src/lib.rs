@@ -181,6 +181,8 @@ pub(crate) struct PendingLogin {
     pub credential_id: Uuid,
     pub state: amanfold_core::auth::ServerLoginState,
     pub expires: u64,
+    /// Rate-limit keys this attempt counted against, given back if it succeeds.
+    pub limit_keys: [String; 2],
 }
 
 pub(crate) struct PendingChallenge {

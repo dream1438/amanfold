@@ -98,7 +98,14 @@ record. On sync, a device:
 * refuses if an item listed now, or listed in any manifest it accepted
   before, is missing (withheld or dropped data);
 * learns the current key epoch from the signed manifest, so an old grant or
-  old epoch is detected.
+  old epoch is detected;
+* checks the manifest's key proof, an HMAC of its body under a key derived
+  from the vault key of its epoch, so its signer must hold that key (R14).
+  Manifests from app versions before the proof are accepted only until this
+  device has seen one with a proof;
+* moves to a newer vault key from a grant only together with the current
+  manifest: signed by a trusted writer, for exactly that epoch, and proving
+  that key. Only grants from the owner or a verified manager are tried (R11).
 
 * refuses a manifest that lists a version of an item it already has but
   does not come with that record (the server hiding someone else's newer
@@ -223,7 +230,7 @@ Open (extension):
 | # | Issue | Severity | Plan |
 | --- | --- | --- | --- |
 | E1 | **Firefox and Safari have no IntersectionObserver v2**, so a frame made transparent or covered by the page around it is not detected there (the in-frame checks still run). Firefox is tested in CI; Safari is built in CI but not yet driven by a test. | Medium | Try Safari by hand; watch for IntersectionObserver v2 in Firefox and Safari. |
-| E2 | **Clipboard** is cleared after 30 s only while the popup stays open. | Low | Offscreen document (Chrome) to clear it later. |
+| ~~E2~~ | **Fixed 2026-11-30 (R18).** Clipboard was cleared after 30 s only while the popup stayed open. The background now empties it 30 s after a copy (Chrome: offscreen document; before Chrome 120 alarms round up to a minute), whatever it holds by then, since comparing would need the permission to read everything copied. | Low | |
 | E3 | **Secret Key and session token on disk** in the extension's IndexedDB (was `storage.local` until R2), like other managers keep their device secrets. Malware with access to the browser profile can copy them, but still needs the master password. | Low | OS keychain via native messaging (desktop app). |
 | E4 | **Shared vaults trust whoever's safety number was compared on this device.** Contacts are kept per browser (in the extension's IndexedDB); a person who signs in on a new browser compares numbers again before shared vaults open there. Any verified contact may sign changes to any shared vault they are a member of; the server enforces roles (readers can't commit), the app does not yet check a signer's role. | Low | Sync verified contacts inside the personal vault; check signer roles from a signed member list. |
 | E5 | **Field detection is heuristic** beyond `autocomplete` attributes; a miss means no fill, never a fill elsewhere. | Low | Grow the detection test page from real sites. |
@@ -316,7 +323,10 @@ shares vaults with whom.
 checks are a second line of defence; clients never rely on them.
 
 * **Login.** OPAQUE server half with fake answers for unknown emails; rate
-  limits per email (10 per 15 minutes) and per address. The API token is
+  limits per email and client address (10 unfinished attempts per 15
+  minutes), per email from everywhere (50), and per address. A successful
+  login gives its attempts back, so guessing from one place cannot lock the
+  owner out (R17). The API token is
   derived from the OPAQUE session key on both sides (`auth::api_token`) and
   only its hash is stored.
 * **Proof of key possession.** Changing the password, replacing the recovery
@@ -369,7 +379,10 @@ checks are a second line of defence; clients never rely on them.
 | Device stuck after another device wrote first | Own manifest confirmed only after the server accepts it | `manifest::refused_commit_leaves_rollback_state_alone`, server `concurrent_writers_conflict_then_both_edits_survive` |
 | Stolen session token used to change the password or delete the account | Signed challenge with the account key required | server `password_change_needs_the_account_key_and_signs_out_other_devices` |
 | Email inbox taken over, password reset attempted | Recovery needs the emailed code and a signature from the key unlocked with the 24 words | server `forgotten_password_recovery_with_email_code_and_recovery_words` |
-| Online password guessing | 10 login attempts per email per 15 minutes, plus per-address limits | server `login_attempts_are_rate_limited_per_email` |
+| Online password guessing | 10 failed login attempts per email per address and 50 per email overall per 15 minutes, plus per-address limits | server `login_attempts_are_rate_limited_per_email` |
+| Locking the owner out by guessing their password | Successful logins are refunded; the tight limit is per email and address | server `guessing_from_one_place_does_not_lock_the_owner_out` |
+| Removed member plants a far-future vault key | New key taken only with a trusted, key-proving manifest for that epoch, from an owner or manager's grant | core `vault::a_planted_future_key_is_not_taken_without_a_trusted_manifest` |
+| Signer without the vault key (removed member) writes a manifest | Key proof (HMAC under the epoch's vault key) | core `vault::manifests_must_prove_the_vault_key_once_proofs_are_seen` |
 | Guessing an emailed code | 5 tries, then the code is void | server `signup_needs_the_emailed_code_and_hides_existing_accounts` |
 | Member drops items, uploads records that do not match, or writes as a reader | Server checks against the signed manifest and roles; clients check again | server `server_rejects_inconsistent_or_unauthorised_uploads`, `family_sharing_roles_removal_and_rotation` |
 | Removed member keeps access | Access ends at the server at once; rotation must re-grant only remaining members | server `family_sharing_roles_removal_and_rotation` |
@@ -401,17 +414,17 @@ Fixed in this change:
 | R15 | **KDF ceiling (1 GiB, 32 passes, 16 lanes) too high for phones and the browser**; an unauthenticated pre-login answer could force it and abort the app on allocation. | Low | Ceiling lowered to 256 MiB, 12 passes, 8 lanes. |
 | R10 | **Manifest sequence and epoch overflow** from a hostile server plus member: panic in debug, permanently stuck in release. | Low | Last values refused. |
 
-Open, need design work (tracked with O2/O11/O17):
+Fixed 2026-11-30 (second pass, approved by eslam):
 
 | # | Issue | Severity | Plan |
 | --- | --- | --- | --- |
-| R11 | **Rotation trust.** `rekey`/`accept_rotation` accept any higher epoch from any member's signature, so a member, with a misbehaving server, can pre-plant a far-future key and keep reading after removal. | Medium (shared vaults) | Accept rotations only from the owner or verified managers (signed membership log, O11/O17); bound epoch jumps by the signed manifest. |
+| R11 | **Rotation trust (narrowed).** `rekey`/`accept_rotation` accepted any higher epoch from any member's signature, so a member, with a misbehaving server, could pre-plant a far-future key and keep reading after removal. | Medium (shared vaults) | Fixed: a new key is taken only with the vault's current manifest, signed by a trusted writer, for exactly that epoch and with a key proof made with that key; apps try only grants from themselves or an owner or verified manager. **Still open:** which contacts count as trusted writers, and their roles, come from the server's member list, so a server colluding with a removed member who stays a verified contact can still serve that member's manifest. Closing that needs the signed membership log (O11/O17). |
 | ~~R12~~ | **Fixed 2026-11-29 (S1).** Future timestamps pin fields: merge trusts remote HLC timestamps, so a member (or a badly wrong clock) can make a field or the trash flag win forever, even after removal. | Medium (shared vaults) | Reject or clamp remote timestamps beyond the drift limit when merging; local edits always order after the stored version. |
 | ~~R13~~ | **Fixed 2026-11-29 (S2).** One bad record blocks sync for every member (for example an item id reused with another kind). | Medium (availability) | Validate all records before applying; quarantine unmergeable records instead of failing the sync. |
-| R14 | **Manifests do not prove the signer holds the current vault key.** | Low | MAC the manifest body with a key derived from the vault key. |
-| R16 | **Phishing check misses brand-in-subdomain** (`paypal.com.evil.io`) before "fill anyway". | Low | Check every label and full-host skeletons; stronger confirmation. |
-| R17 | **Server load**: one database lock held while parsing large commits; `sync` from zero builds the whole vault in memory; no per-account storage quota. Targeted login lock-out through the per-email limit at login start. | Low | Parse before locking, page `sync`, quotas; count only failed logins per email. |
-| R18 | **Copied secrets are rarely cleared** (only if the popup stays open 30 s). Card frame confirmation is bound only to the frame id. | Low | Clear from the background (offscreen document); bind confirmation to the document. |
+| R14 | **Manifests did not prove the signer holds the current vault key.** | Low | Fixed: each manifest carries an HMAC-SHA256 of its body under a key derived (HKDF) from the vault key, vault id and epoch; devices check it and, once they have seen one, refuse manifests without it. |
+| R16 | **Phishing check missed brand-in-subdomain** (`paypal.com.evil.io`). | Low | Fixed: the look-alike check (all apps share it from the core) also flags the whole saved site anywhere in another site's subdomains (`paypal.com.evil.io`, `www-paypal-com.evil.io`, with homoglyphs folded) and a brand of five or more letters as a subdomain label or hyphenated word in one (`paypal.evil.io`, `paypal-login.evil.io`). A look-alike page already refuses "fill anyway" outright. |
+| R17 | **Server load and targeted lock-out.** One database lock held while parsing large commits; `sync` from zero builds the whole vault in memory; no per-account storage quota. Anyone could lock an account out by failing logins for its email. | Low | Fixed: parsing before the lock and storage quotas (PR #18); login limits are now per email and client address (10 per 15 minutes), with a looser per-email cap from everywhere (50), and a successful login refunds its attempts. **Still open:** paging `sync` needs client changes. |
+| R18 | **Copied secrets were rarely cleared** (only if the popup stayed open 30 s). Card frame confirmation was bound only to the frame id. | Low | Fixed: the background empties the clipboard 30 s after a copy (Chrome: offscreen document); a yes for a card frame is bound to that frame's document id (or, without one, the frame id and exact address), so it does not carry over when the frame navigates. |
 
 ## Security and data-leak review (2026-11-29)
 

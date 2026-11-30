@@ -68,6 +68,8 @@ const manifest = (target) => {
   };
   if (target === "chrome") {
     m.background = { service_worker: "background.js" };
+    // To empty the clipboard after a copy (the service worker has no DOM).
+    m.permissions.push("offscreen");
     m.minimum_chrome_version = "116";
     m.version_name = `${pkg.version} beta`;
   } else if (target === "safari") {
@@ -97,6 +99,7 @@ for (const target of ["chrome", "firefox", "safari"]) {
       background: path.join(here, "src/background/index.ts"),
       content: path.join(here, "src/content/index.ts"),
       popup: path.join(here, "src/popup/popup.ts"),
+      offscreen: path.join(here, "src/offscreen/offscreen.ts"),
     },
     outdir: out,
     bundle: true,
@@ -116,6 +119,7 @@ for (const target of ["chrome", "firefox", "safari"]) {
   });
   cpSync(path.join(here, "src/popup/popup.html"), path.join(out, "popup.html"));
   cpSync(path.join(here, "src/popup/popup.css"), path.join(out, "popup.css"));
+  cpSync(path.join(here, "src/offscreen/offscreen.html"), path.join(out, "offscreen.html"));
   cpSync(path.join(here, "static"), out, { recursive: true });
   // Brand typefaces (SIL OFL), shared with the website so there is one copy.
   cpSync(path.join(here, "../website/fonts"), path.join(out, "fonts"), { recursive: true });

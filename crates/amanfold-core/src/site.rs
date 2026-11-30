@@ -248,7 +248,13 @@ pub fn is_lookalike(saved: &SiteInfo, page: &SiteInfo) -> bool {
     if saved.site == page.site {
         return false;
     }
-    let (Some(sb), Some(pb)) = (brand(saved), brand(page)) else {
+    let Some(sb) = brand(saved) else {
+        return false;
+    };
+    if brand_in_subdomain(saved, &sb, page) {
+        return true;
+    }
+    let Some(pb) = brand(page) else {
         return false;
     };
     if sb.chars().count() < 4 {
@@ -267,6 +273,53 @@ pub fn is_lookalike(saved: &SiteInfo, page: &SiteInfo) -> bool {
         .filter(|w| !w.is_empty())
         .any(|w| skeleton(w) == ss)
         && pb.contains('-')
+}
+
+/// The saved site hidden in the subdomains of another site:
+/// `paypal.com.evil.io`, `www-paypal-com.evil.io`, `paypal.evil.io`,
+/// `paypal-login.evil.io`. The whole saved site (`paypalcom`) anywhere in
+/// the subdomains counts. The brand alone counts as a whole label or a
+/// hyphenated word in one, for brands of five or more characters, so short
+/// everyday words (`mail` in `mail.google.com`) do not.
+fn brand_in_subdomain(saved: &SiteInfo, sb: &str, page: &SiteInfo) -> bool {
+    if page.host_only {
+        return false;
+    }
+    let Some(prefix) = page
+        .host
+        .strip_suffix(page.site.as_str())
+        .and_then(|p| p.strip_suffix('.'))
+    else {
+        return false;
+    };
+    let labels: Vec<String> = prefix
+        .split('.')
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (uni, res) = idna::domain_to_unicode(l);
+            if res.is_ok() {
+                uni.to_lowercase()
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect();
+    let (uni_site, res) = idna::domain_to_unicode(&saved.site);
+    let site_skel = skeleton(&if res.is_ok() {
+        uni_site.to_lowercase()
+    } else {
+        saved.site.clone()
+    });
+    if skeleton(&labels.concat()).contains(&site_skel) {
+        return true;
+    }
+    let ss = skeleton(sb);
+    sb.chars().count() >= 5
+        && labels.iter().any(|l| {
+            l.split(['-', '_'])
+                .filter(|w| !w.is_empty())
+                .any(|w| skeleton(w) == ss)
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -500,6 +553,15 @@ mod tests {
             "https://paypall.com",
             "https://paypla.com",
             "https://rnicrosoft.com",
+            // The brand hidden in another site's subdomains.
+            "https://paypal.com.evil.io/signin",
+            "https://www.paypal.com.account-check.net",
+            "https://www-paypal-com.evil.io",
+            "https://paypal.evil.io",
+            "https://paypal-login.secure.evil.io",
+            "https://pаypal.com.evil.io",
+            "https://xn--pypal-4ve.com.evil.io",
+            "https://paypa1.com.evil.io",
         ];
         let ms = saved_site("https://microsoft.com").unwrap();
         for u in yes {
@@ -514,9 +576,22 @@ mod tests {
             "https://paypalfan.blog",
             "https://pay.com",
             "https://alice.github.io",
+            "https://paypalfans.example.com",
+            "https://pay.pal.example.com",
         ] {
             assert!(!is_lookalike(&saved, &page_site(u).unwrap()), "{u}");
         }
+        // Short brands: an ordinary word as a subdomain is not a warning, the
+        // whole saved site is.
+        let mail = saved_site("https://mail.com").unwrap();
+        assert!(!is_lookalike(
+            &mail,
+            &page_site("https://mail.google.com").unwrap()
+        ));
+        assert!(is_lookalike(
+            &mail,
+            &page_site("https://mail.com.evil.io").unwrap()
+        ));
         // Short names: only the exact name elsewhere.
         let ab = saved_site("https://ab.com").unwrap();
         assert!(is_lookalike(&ab, &page_site("https://ab.net").unwrap()));

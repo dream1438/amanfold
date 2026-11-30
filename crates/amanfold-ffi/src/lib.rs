@@ -768,16 +768,30 @@ impl Account {
 
     /// Move `vault` to a newer key that another member made after removing
     /// someone (a new grant arrived). Keeps local items and rollback state.
+    ///
+    /// `granter_public_keys` must be an owner or manager of the vault whose
+    /// safety number was checked. `manifest` is the vault's current manifest
+    /// (from the same sync) and `trusted_writers` the members with write
+    /// access, as for [`LocalVault::sync`]: the new key is taken only if that
+    /// manifest uses it and proves it, so a key planted by someone who has
+    /// since been removed is refused.
     pub fn accept_rotation(
         &self,
         vault: Arc<LocalVault>,
         grant: Vec<u8>,
         granter_public_keys: Vec<u8>,
+        manifest: Vec<u8>,
+        trusted_writers: Vec<Vec<u8>>,
     ) -> Result<()> {
         let g: VaultGrant = dec(&grant)?;
         let granter = public_keys(&granter_public_keys)?;
+        let m: SignedManifest = dec(&manifest)?;
+        let writers = trusted_writers
+            .iter()
+            .map(|k| public_keys(k))
+            .collect::<Result<Vec<_>>>()?;
         let vk = vault::accept(&g, &self.keys, &granter)?;
-        lock(&vault.inner).rekey(vk)?;
+        lock(&vault.inner).rekey(vk, &m, &writers)?;
         Ok(())
     }
 
