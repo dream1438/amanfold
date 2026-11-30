@@ -148,7 +148,12 @@ def main():
     assert d1.epoch() == 1 and len(rotated) == 2
     raises(AmanfoldError.Malformed, kv.sync, d1.sign_manifest(acct), [r.record for r in rotated], [me])
     # The owner's other device moves to the new key and reads the new records.
-    acct2.accept_rotation(d2, acct.grant_vault(d1, me), me)
+    # The new key is taken only with the manifest that proves it, signed by a
+    # trusted writer.
+    m4 = d1.sign_manifest(acct)
+    g2 = acct.grant_vault(d1, me)
+    raises(AmanfoldError.BadSignature, acct2.accept_rotation, d2, g2, me, m4, [])
+    acct2.accept_rotation(d2, g2, me, m4, [me])
     assert d2.epoch() == 1
 
     # Forgot password: recover with the words, set a new password.
