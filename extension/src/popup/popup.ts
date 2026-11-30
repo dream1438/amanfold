@@ -194,10 +194,13 @@ async function refresh() {
   return showHome();
 }
 
+declare const __AMANFOLD_TEST__: boolean;
+
 async function main() {
-  // Opened as a tab (tests, keyboard users): ?tab=<id> or ?tabUrl=<address>
-  // names the page to work on; from the toolbar it is the active tab.
-  const q = new URLSearchParams(location.search);
+  // Test builds only: opened as a tab, ?tab=<id> or ?tabUrl=<address> names
+  // the page to work on. Release builds always work on the active tab, so
+  // nothing can point the popup at another tab.
+  const q = __AMANFOLD_TEST__ ? new URLSearchParams(location.search) : new URLSearchParams();
   const byUrl = q.get("tabUrl");
   if (q.get("tab")) tabId = Number(q.get("tab"));
   else if (byUrl) tabId = (await chrome.tabs.query({})).find((t) => t.url === byUrl)?.id;

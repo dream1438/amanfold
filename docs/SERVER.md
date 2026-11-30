@@ -31,7 +31,9 @@ lives in `crates/amanfold-server/src/store.rs`:
 * **Versioned.** `PRAGMA user_version` records the schema version. On start
   the server upgrades an older file in one transaction (and checks every
   foreign key before committing), and refuses a file written by a newer
-  server. Upgrades are append-only: never edit a released one.
+  server. Upgrades are append-only: never edit a released one. Version 3
+  makes account public keys unique, so no account can copy another's keys
+  (and its safety number).
 * **Strict.** Every table is `STRICT`, ids must be 16-byte UUIDs, hashes
   32 bytes, roles, flags, languages and plans one of their allowed values,
   emails stored normalised. A handler bug fails the write instead of storing
@@ -130,7 +132,7 @@ send `Authorization: Bearer <base64url token>`. Errors are
 
 Needs the emailed code **and** the recovery kit (24 words + Secret Key).
 
-1. `POST /v1/recovery/email {email}` → `202` (mail only if the account exists).
+1. `POST /v1/recovery/email {email}` → `202` (mail only if the account exists). Like sign-up and the waitlist, it answers before looking the address up, so the response time does not reveal whether it is known.
 2. `POST /v1/recovery/start {email, code}` → `{account_id, bundle, challenge}`.
 3. App: `acct = recoverAccount(bundle, words)`,
    `change = acct.changePassword(newPassword, secretKey)`,
@@ -234,7 +236,7 @@ target/release/amanfold-server serve
 | `AMANFOLD_SMTP_URL`, `AMANFOLD_MAIL_FROM` | | Any SMTP provider; TLS required. |
 | `AMANFOLD_TRUST_PROXY` | `0` | `1` only behind a proxy that sets `X-Forwarded-For`; the rightmost address is used. |
 | `AMANFOLD_DEV` | `0` | `1` writes emails (with codes) to the log instead of sending. Never in production. |
-| `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server: sign-up and recovery skip the email code (recovery still needs the recovery kit). |
+| `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server: sign-up and recovery skip the email code (recovery still needs the recovery kit). Anyone who can reach the server can then tell whether an address has an account, so keep it behind a VPN or firewall; the server logs a warning at start. |
 | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, used in waitlist email links. |
 | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser, e.g. `https://amanfold.com,https://www.amanfold.com`. Empty: no CORS. |
 | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once. Past this the server answers `503 {"error":"busy"}` with `Retry-After: 2` immediately. |

@@ -25,6 +25,7 @@ const PW: &str = "correct horse battery staple";
 
 struct Srv {
     app: Router,
+    state: Arc<AppState>,
     mail: Arc<MemoryMailer>,
     pin: Vec<u8>,
 }
@@ -40,7 +41,8 @@ impl Srv {
         let pin = secrets.opaque.public_key();
         let state = AppState::new(cfg, secrets, store::open(":memory:").unwrap(), mail.clone());
         Self {
-            app: app(state),
+            app: app(state.clone()),
+            state,
             mail,
             pin,
         }
@@ -53,7 +55,8 @@ impl Srv {
         let pin = secrets.opaque.public_key();
         let state = AppState::open(Config::default(), secrets, path, mail.clone()).unwrap();
         Self {
-            app: app(state),
+            app: app(state.clone()),
+            state,
             mail,
             pin,
         }
@@ -78,6 +81,8 @@ impl Srv {
         }
         .unwrap();
         let resp = self.app.clone().oneshot(req).await.unwrap();
+        // Mail and codes are written after the response (S21).
+        self.state.settle().await;
         let status = resp.status();
         let bytes = resp.into_body().collect().await.unwrap().to_bytes();
         let v = if bytes.is_empty() {

@@ -190,6 +190,16 @@ fn serve() {
             .await
             .unwrap_or_else(|e| fail(format!("listen {addr}: {e}")));
         tracing::info!(%addr, "amanfold-server listening");
+        if !state.requires_email_verification() {
+            // S25: without email codes, sign-up and recovery answer
+            // differently for known addresses. Fine for a private server
+            // whose users all know each other; never for a public one.
+            tracing::warn!(
+                "AMANFOLD_NO_EMAIL_VERIFICATION is on: anyone who can reach this server can \
+                 find out whether an email address has an account. Keep it private \
+                 (VPN or firewall)."
+            );
+        }
         axum::serve(
             listener,
             app(state).into_make_service_with_connect_info::<SocketAddr>(),

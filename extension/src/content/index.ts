@@ -14,6 +14,7 @@ function scan(): ScanResult {
     login: f.some((x) => x.role === "password" || x.role === "username"),
     card: f.some((x) => x.role.startsWith("cc")),
     otp: f.some((x) => x.role === "otp"),
+    roles: [...new Set(f.map((x) => x.role))],
   };
 }
 
@@ -36,6 +37,11 @@ async function fill(values: FillValues): Promise<{ filled: number; skippedHidden
   for (const f of detect()) {
     const v = wanted(f);
     if (!v) continue;
+    // In a frame, also ask the browser whether the page embedding it hides or
+    // covers it (paint-based, so pointer-events: none overlays count too).
+    // Not in the top page: it is the login's own site, and a script there
+    // could read a filled field anyway; the check also fails on ordinary
+    // effects (opacity fades, filters) and would block normal fills.
     if (!fillable(f.el) || (inFrame && !(await visibleInFrames(f.el)))) {
       skippedHidden++;
       continue;
@@ -89,12 +95,26 @@ function capture(scope: ParentNode | null) {
 // Only events the person caused: a page script can fire synthetic submits
 // and clicks to plant a save prompt with a password it chose.
 window.addEventListener("submit", (e) => e.isTrusted && capture(e.target as HTMLFormElement), true);
+// Clicks count only on a button that submits a form, or, for pages that
+// sign in with script and no form, a button that says it signs in. Other
+// clicks (show password, menus, links) never capture what was typed.
+const SIGN_IN = /\b(sign|log)\s*(in|on|up)\b|login|logon|continue|next|submit|register|create account|save|تسجيل|دخول|متابعة|التالي|إنشاء/i;
 window.addEventListener(
   "click",
   (e) => {
     if (!e.isTrusted) return;
     const b = (e.target as Element | null)?.closest?.("button, input[type=submit], input[type=button], [role=button]");
-    if (b) capture((b as HTMLButtonElement).form ?? document);
+    if (!b) return;
+    const form = (b as HTMLButtonElement).form;
+    const type = (b.getAttribute("type") ?? (b.tagName === "BUTTON" ? "submit" : "")).toLowerCase();
+    if (form) {
+      if (type === "submit") capture(form);
+      return;
+    }
+    const label = [b.textContent, b.getAttribute("aria-label"), (b as HTMLInputElement).value, b.id, b.getAttribute("name")]
+      .filter(Boolean)
+      .join(" ");
+    if (SIGN_IN.test(label)) capture(document);
   },
   true,
 );

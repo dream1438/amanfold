@@ -217,6 +217,8 @@ export interface ScanResult {
   login: boolean;
   card: boolean;
   otp: boolean;
+  /** Field roles found in the frame (username, password, otp, ccNumber...). */
+  roles?: string[];
 }
 
 export interface CardValues {

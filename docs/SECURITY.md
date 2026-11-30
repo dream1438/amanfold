@@ -456,15 +456,15 @@ Fixed in this change:
 | S19 | **Log mailer chosen automatically** when email verification was off, writing codes and links to the log. Expired codes, invitations and sessions (with emails) were kept forever. | Low | Log mailer only with `AMANFOLD_DEV=1`; hourly purge of expired rows (the purge itself landed in PR #16). |
 | S20 | RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend). | Low (not reachable) | Only compiled in with nightly; builds refuse nightly (PR #17). |
 
-Open:
+Fixed later (2026-11-30):
 
-| # | Issue | Severity | Plan |
+| # | Issue | Severity | Fix |
 | --- | --- | --- | --- |
-| S21 | **Email enumeration by timing**: sign-up, recovery and waitlist write to the database (fsync) on one branch only. | Medium | Same database work on both branches, or queue the work and answer at once. |
-| S22 | **Visibility checks can be bypassed** (`pointer-events:none` overlays, `filter`/`clip-path`, labels on top), and every target frame gets all login or card values. | Low | Stricter visibility checks; send each frame only the values for its fields. |
-| S23 | **Passwords captured on any trusted button click, kept 5 minutes even while locked**; popup tab mode ships in release. | Low | Capture on submit only; build-flag tab mode out. |
-| S24 | **Vault ids can be probed through create (409)**; no proof of key ownership at sign-up, public keys not unique. | Low | Server-chosen ids; signed sign-up; unique keys, rotation rejects duplicates. |
-| S25 | **Self-hosted mode without email verification** reveals whether an email has an account. | Low | Document, or fake answers. |
+| S21 | **Email enumeration by timing**: sign-up, recovery and waitlist wrote to the database (fsync) on one branch only. | Medium | They answer `202` first and do the database work and mailing afterwards (`AppState::after_response`), so the response time no longer depends on whether the address is known. |
+| S22 | **Visibility checks could be bypassed** (`filter`/`clip-path`/mask, labels laid over a field), and every target frame got all login or card values. | Low | `filter: opacity()`, strong blur, `clip-path` and masks count as hidden; a field's own label may cover at most half of it; each frame gets only the values for the fields it reported (a number-only payment frame never sees the security code). `pointer-events: none` overlays are caught by the browser's paint-based check in frames (Chrome); the top page is the login's own site, where a script could read a filled field anyway. |
+| S23 | **Passwords captured on any trusted button click and kept 5 minutes even while locked**; popup tab mode shipped in release builds. | Low | Clicks capture only on a form's submit button, or a form-less button that says it signs in; nothing is captured while locked and locking drops pending prompts; `?tab=`/`?tabUrl=` only in `--test` builds, which cannot be zipped. |
+| S24 | **No proof of key ownership at sign-up; public keys not unique**, so an account could copy another's keys and show the same safety number. Vault ids answer 409 on create. | Low | Public keys are unique across accounts (schema v3 index), so a copy is refused. Not changed: vault ids are random 122-bit UUIDs, so the 409 only tells someone who already knows an id that it exists; a signed sign-up needs every client to change and is left for the next protocol version. |
+| S25 | **Self-hosted mode without email verification** reveals whether an email has an account. | Low | By design (no code means the server must say when an address is taken). The server now logs a warning at start, and SERVER.md says to keep such a server private. |
 
 ## Internal review findings (milestone 4, sync server, 2026-11-27)
 

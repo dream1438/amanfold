@@ -27,6 +27,9 @@ interface Captured extends PendingSave {
 }
 const captured = new Map<number, Captured>();
 const SAVE_TTL_MS = 5 * 60_000;
+// A captured password is kept only while the vault is open: locking (by the
+// person or the auto-lock) drops every pending save prompt.
+s.onLock.push(() => captured.clear());
 
 function pendingFor(tabId: number): Captured | undefined {
   const c = captured.get(tabId);
@@ -47,21 +50,21 @@ async function onSubmitted(ev: ContentEvent, sender: chrome.runtime.MessageSende
   // Only the top page, or a frame on the same site as the top page.
   const topUrl = sender.tab?.url;
   if (sender.frameId !== 0 && (!topUrl || core.pageSite(topUrl)?.site !== page.site)) return;
+  // Nothing is kept while the vault is locked (S23).
   const open = await s.unlocked();
+  if (!open) return;
   let updateId: string | undefined;
-  if (open) {
-    // Offer an update only for a login saved for this exact host; any other
-    // page on the same site could otherwise overwrite the parent's password.
-    const matches = s
-      .loginsFor(open, url)
-      .filter((m) => !m.item.vault?.readOnly && (m.strength === "Origin" || m.strength === "Host"));
-    const same = matches.find(
-      (m) => (m.item.fields.find((f) => f.name === "username")?.value ?? "") === ev.username,
-    );
-    if (same) {
-      if (same.item.fields.find((f) => f.name === "password")?.value === ev.password) return;
-      updateId = same.item.id;
-    }
+  // Offer an update only for a login saved for this exact host; any other
+  // page on the same site could otherwise overwrite the parent's password.
+  const matches = s
+    .loginsFor(open, url)
+    .filter((m) => !m.item.vault?.readOnly && (m.strength === "Origin" || m.strength === "Host"));
+  const same = matches.find(
+    (m) => (m.item.fields.find((f) => f.name === "username")?.value ?? "") === ev.username,
+  );
+  if (same) {
+    if (same.item.fields.find((f) => f.name === "password")?.value === ev.password) return;
+    updateId = same.item.id;
   }
   captured.set(tabId, {
     site: page.site,

@@ -11,7 +11,7 @@
 // filled only after the person says yes to that frame's host, and only if
 // every frame above it is on the top page's site.
 
-import type { ScanResult, Strength } from "../shared/types.ts";
+import type { CardValues, FillValues, ScanResult, Strength } from "../shared/types.ts";
 
 export interface Frame {
   frameId: number;
@@ -45,7 +45,7 @@ export function matchesAny(urls: string[], page: string, match: MatchFn): boolea
 }
 
 export interface LoginPlan {
-  targets: Frame[];
+  targets: ScannedFrame[];
   /** Hosts of frames with login fields that were refused. */
   blocked: string[];
 }
@@ -57,7 +57,7 @@ export function planLogin(
   site: SiteFn,
   wants: (s: ScanResult) => boolean,
 ): LoginPlan {
-  const targets: Frame[] = [];
+  const targets: ScannedFrame[] = [];
   const blocked: string[] = [];
   for (const f of frames) {
     if (!wants(f.scan)) continue;
@@ -73,7 +73,7 @@ export function planLogin(
 }
 
 export interface CardPlan {
-  targets: Frame[];
+  targets: ScannedFrame[];
   needsConfirm: { frameId: number; host: string }[];
   blocked: string[];
 }
@@ -105,4 +105,29 @@ export function planCard(frames: ScannedFrame[], confirmed: number[], site: Site
 /** Origin a content script must still be on when the values arrive. */
 export function originOf(url: string): string {
   return new URL(url).origin;
+}
+
+/**
+ * Only the values a frame has fields for. A frame with just a username box
+ * never receives the password, and a card frame with only the number field
+ * (a payment provider's split fields) never receives the security code.
+ */
+export function valuesForFrame(scan: ScanResult, v: FillValues): FillValues {
+  const has = new Set(scan.roles ?? []);
+  const out: FillValues = {};
+  if (has.has("username") && v.username) out.username = v.username;
+  if (has.has("password") && v.password) out.password = v.password;
+  if (has.has("otp") && v.totp) out.totp = v.totp;
+  if (v.card) {
+    const c: CardValues = {};
+    if (has.has("ccNumber")) c.number = v.card.number;
+    if (has.has("ccName")) c.name = v.card.name;
+    if (has.has("ccCsc")) c.cvv = v.card.cvv;
+    if (has.has("ccExpMonth") || has.has("ccExpYear") || has.has("ccExp")) {
+      c.expMonth = v.card.expMonth;
+      c.expYear = v.card.expYear;
+    }
+    if (Object.values(c).some((x) => x)) out.card = c;
+  }
+  return out;
 }

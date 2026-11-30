@@ -49,7 +49,7 @@ export async function start() {
     sh("cargo", ["build", "-q", "-p", "amanfold-server"], { stdio: "inherit" });
     sh("node", ["scripts/wasm.mjs"], { cwd: ext, stdio: "inherit" });
   }
-  sh("node", ["scripts/build.mjs", "--server", `http://127.0.0.1:${SERVER_PORT}`], { cwd: ext, stdio: "inherit" });
+  sh("node", ["scripts/build.mjs", "--test", "--server", `http://127.0.0.1:${SERVER_PORT}`], { cwd: ext, stdio: "inherit" });
 
   const bin = path.join(repo, "target/debug/amanfold-server");
   writeFileSync(path.join(tmp, "secrets.json"), sh(bin, ["keygen"], { stdio: ["ignore", "pipe", "ignore"] }));

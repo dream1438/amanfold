@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planCard, planLogin, type ScannedFrame } from "../../src/background/policy.ts";
+import { planCard, planLogin, valuesForFrame, type ScannedFrame } from "../../src/background/policy.ts";
 import type { Strength } from "../../src/shared/types.ts";
 
 // Stand-ins for the core's matching (the real rules are tested in Rust,
@@ -75,4 +75,23 @@ test("cards: same site fills, other sites ask first, nested foreign chains are r
 
 test("cards: nothing without a web page on top", () => {
   assert.deepEqual(planCard([f(1, 0, "https://shop.com/", card)], [], siteOf).targets, []);
+});
+
+test("each frame gets only the values it has fields for", () => {
+  const values = {
+    username: "ana",
+    password: "pw",
+    totp: "123456",
+    card: { number: "4111", name: "Ana", expMonth: "01", expYear: "30", cvv: "999" },
+  };
+  const scan = (roles: string[]) => ({ login: false, card: false, otp: false, roles });
+  assert.deepEqual(valuesForFrame(scan(["username"]), values), { username: "ana" });
+  assert.deepEqual(valuesForFrame(scan(["password", "otp"]), values), { password: "pw", totp: "123456" });
+  // A payment provider's number-only frame never sees the security code.
+  assert.deepEqual(valuesForFrame(scan(["ccNumber"]), values), { card: { number: "4111" } });
+  assert.deepEqual(valuesForFrame(scan(["ccExp", "ccCsc"]), values), {
+    card: { cvv: "999", expMonth: "01", expYear: "30" },
+  });
+  // Nothing for a frame that reported no roles.
+  assert.deepEqual(valuesForFrame({ login: true, card: true, otp: true }, values), {});
 });

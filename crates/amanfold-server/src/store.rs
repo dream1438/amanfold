@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::error::{ApiError, ApiResult};
 
 /// Schema version this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The current schema, for a new database.
 ///
@@ -28,6 +28,9 @@ CREATE TABLE accounts (
     opaque_record BLOB NOT NULL,         -- OPAQUE registration record
     created_at    INTEGER NOT NULL CHECK (created_at >= 0)
 ) STRICT;
+-- No two accounts may share public keys: a copy of someone else's keys
+-- would show the same safety number as theirs (S24).
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_public_keys ON accounts(public_keys);
 
 CREATE TABLE sessions (
     id          BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
@@ -193,6 +196,10 @@ DROP TABLE v1_email_codes;
 DROP TABLE v1_accounts;
 DROP TABLE v1_waitlist;
 DROP TABLE v1_waitlist_mail;
+"#,
+    // 2 -> 3: public keys are unique across accounts (S24).
+    r#"
+CREATE UNIQUE INDEX IF NOT EXISTS accounts_public_keys ON accounts(public_keys);
 "#,
 ];
 

@@ -20,6 +20,13 @@ const arg = (name, dflt) => {
 };
 const server = arg("--server", "http://127.0.0.1:8080");
 const zip = process.argv.includes("--zip");
+// Test builds only: the popup may be opened as a tab on a named page
+// (?tab=, ?tabUrl=), which the end-to-end tests drive. Never in a release.
+const testBuild = process.argv.includes("--test");
+if (zip && testBuild) {
+  console.error("--test builds must not be zipped for release.");
+  process.exit(1);
+}
 
 if (!existsSync(path.join(here, "pkg/amanfold_wasm_bg.wasm"))) {
   console.error("pkg/ is missing: run `npm run wasm` first.");
@@ -103,6 +110,7 @@ for (const target of ["chrome", "firefox", "safari"]) {
       __AMANFOLD_SERVER__: JSON.stringify(server),
       __AMANFOLD_VERSION__: JSON.stringify(pkg.version),
       __AMANFOLD_TARGET__: JSON.stringify(target),
+      __AMANFOLD_TEST__: JSON.stringify(testBuild),
       "import.meta.url": '""',
     },
   });

@@ -80,8 +80,8 @@ fn count(c: &Connection, table: &str) -> i64 {
 fn seed(c: &Connection) {
     for (n, email) in [(1u8, "owner@example.com"), (2, "member@example.com")] {
         c.execute(
-            "INSERT INTO accounts VALUES (?1, ?2, x'00', x'00', x'00', ?3)",
-            params![id(n), email, NOW],
+            "INSERT INTO accounts VALUES (?1, ?2, x'00', ?3, x'00', ?4)",
+            params![id(n), email, vec![n], NOW],
         )
         .unwrap();
     }
@@ -138,9 +138,9 @@ fn a_milestone_4_database_is_upgraded_in_place() {
         let c = Connection::open(&p).unwrap();
         c.execute_batch(V1).unwrap();
         c.execute_batch(
-            "INSERT INTO accounts VALUES (x'01010101010101010101010101010101', 'owner@example.com', x'aa', x'bb', x'cc', 5);
-             INSERT INTO accounts VALUES (x'02020202020202020202020202020202', 'member@example.com', x'aa', x'bb', x'cc', 6);
-             INSERT INTO accounts VALUES (x'03030303030303030303030303030303', 'gone@example.com', x'aa', x'bb', x'cc', 6);
+            "INSERT INTO accounts VALUES (x'01010101010101010101010101010101', 'owner@example.com', x'aa', x'b1', x'cc', 5);
+             INSERT INTO accounts VALUES (x'02020202020202020202020202020202', 'member@example.com', x'aa', x'b2', x'cc', 6);
+             INSERT INTO accounts VALUES (x'03030303030303030303030303030303', 'gone@example.com', x'aa', x'b3', x'cc', 6);
              INSERT INTO sessions VALUES (x'04040404040404040404040404040404', x'01010101010101010101010101010101',
                  x'0505050505050505050505050505050505050505050505050505050505050505', 'Laptop', 7, 8);
              INSERT INTO email_codes VALUES ('new@example.com', 'signup',
@@ -237,6 +237,8 @@ fn malformed_rows_are_rejected() {
         // ids must be 16-byte uuids, and present
         "INSERT INTO accounts VALUES (x'01', 'x@example.com', x'00', x'00', x'00', 1)",
         "INSERT INTO accounts VALUES (NULL, 'x@example.com', x'00', x'00', x'00', 1)",
+        // two accounts cannot share public keys (S24): seed gave account 1 x'01'
+        "INSERT INTO accounts VALUES (zeroblob(16), 'x@example.com', x'00', x'01', x'00', 1)",
         // emails are stored normalised
         "INSERT INTO accounts VALUES (zeroblob(16), 'X@Example.com', x'00', x'00', x'00', 1)",
         "INSERT INTO accounts VALUES (zeroblob(16), 'no-at-sign', x'00', x'00', x'00', 1)",
