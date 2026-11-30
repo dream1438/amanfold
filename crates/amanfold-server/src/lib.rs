@@ -201,6 +201,14 @@ pub struct AppState {
     pub(crate) challenges: Mutex<HashMap<[u8; 32], PendingChallenge>>,
     pub(crate) limiter: RateLimiter,
     pub(crate) mailer: Arc<dyn Mailer>,
+    background: Background,
+}
+
+/// Work started by [`AppState::after_response`] that has not finished.
+#[derive(Default)]
+struct Background {
+    running: AtomicUsize,
+    idle: tokio::sync::Notify,
 }
 
 impl AppState {
@@ -237,6 +245,7 @@ impl AppState {
                 .collect(),
             next_reader: AtomicUsize::new(0),
             gate,
+            background: Background::default(),
             logins: Mutex::new(HashMap::new()),
             challenges: Mutex::new(HashMap::new()),
             limiter: RateLimiter::default(),
@@ -291,6 +300,46 @@ impl AppState {
         })
         .await
         .map_err(|e| ApiError::Internal(format!("db task: {e}")))?
+    }
+
+    /// Whether sign-up and recovery require an emailed code.
+    pub fn requires_email_verification(&self) -> bool {
+        self.cfg.require_email_verification
+    }
+
+    /// Run `work` after the response has been sent. Endpoints that answer
+    /// the same way whether or not an email address is known (sign-up and
+    /// recovery codes, the waitlist) do their database work and mailing
+    /// here, so the response time does not depend on which branch runs
+    /// (one writes and syncs to disk, the other may not). Errors are logged.
+    pub(crate) fn after_response<F>(self: &Arc<Self>, work: F)
+    where
+        F: std::future::Future<Output = ApiResult<()>> + Send + 'static,
+    {
+        self.background.running.fetch_add(1, Ordering::SeqCst);
+        let st = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = work.await {
+                tracing::warn!(error = %e, "background work failed");
+            }
+            if st.background.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+                st.background.idle.notify_waiters();
+            }
+        });
+    }
+
+    /// Wait until all work started by [`AppState::after_response`] has
+    /// finished (tests, and shutdown).
+    pub async fn settle(&self) {
+        loop {
+            let idle = self.background.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if self.background.running.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            idle.await;
+        }
     }
 
     /// Run `f` on the database off the async threads.

@@ -5,14 +5,28 @@
 
 type Control = HTMLInputElement | HTMLSelectElement;
 
+/** The opacity a `filter` applies: `opacity(0)` hides as well as `opacity: 0`. */
+function filterOpacity(filter: string): number {
+  let o = 1;
+  for (const m of (filter || "").matchAll(/opacity\(\s*([\d.]+)(%?)\s*\)/g)) {
+    o *= m[2] ? parseFloat(m[1] ?? "1") / 100 : parseFloat(m[1] ?? "1");
+  }
+  return Number.isFinite(o) ? o : 1;
+}
+
 function styleHidden(el: Element): boolean {
   let opacity = 1;
   for (let cur: Element | null = el; cur; cur = cur.parentElement ?? (cur.getRootNode() as ShadowRoot).host ?? null) {
     const cs = getComputedStyle(cur);
     if (cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse") return true;
     if (cs.contentVisibility === "hidden") return true;
-    opacity *= parseFloat(cs.opacity || "1");
+    opacity *= parseFloat(cs.opacity || "1") * filterOpacity(cs.filter);
     if (opacity < 0.2) return true;
+    // Clipped or masked away, or blurred past reading.
+    if (cs.clipPath && cs.clipPath !== "none") return true;
+    const mask = (cs as CSSStyleDeclaration & { mask?: string }).mask ?? cs.webkitMaskImage;
+    if (mask && mask !== "none" && !/^none\b/.test(mask)) return true;
+    if (/blur\(\s*([4-9]|\d{2,})/.test(cs.filter || "")) return true;
     if (cur instanceof HTMLElement && cur.hidden) return true;
     if (cur === cur.ownerDocument.documentElement) break;
   }
@@ -31,7 +45,18 @@ function covered(el: Element, r: DOMRect): boolean {
     const root = el.getRootNode() as Document | ShadowRoot;
     const hit = root.elementFromPoint?.(x, y) ?? document.elementFromPoint(x, y);
     if (!hit) return true;
-    if (hit !== el && !el.contains(hit) && !(hit instanceof HTMLLabelElement && hit.control === el)) return true;
+    if (hit === el || el.contains(hit)) continue;
+    // A field's own label may sit on part of it (floating labels), but not
+    // cover most of it: a label laid over the whole field could show other
+    // text than what is being filled.
+    if (hit instanceof HTMLLabelElement && hit.control === el) {
+      const lr = hit.getBoundingClientRect();
+      const overlap =
+        Math.max(0, Math.min(lr.right, r.right) - Math.max(lr.left, r.left)) *
+        Math.max(0, Math.min(lr.bottom, r.bottom) - Math.max(lr.top, r.top));
+      if (overlap <= 0.5 * r.width * r.height) continue;
+    }
+    return true;
   }
   return false;
 }
@@ -62,9 +87,11 @@ export function fillable(el: Control): boolean {
 }
 
 /**
- * Where the browser supports it (Chrome), also ask whether the field is
- * visible to the person including every frame around it: catches a frame
- * made transparent or covered by the page that embeds it.
+ * Where the browser supports it (Chrome), also ask the browser itself
+ * whether the field is visible to the person, including every frame around
+ * it. Paint-based, so it also catches what the checks above cannot: an
+ * overlay with `pointer-events: none` (which hit-testing looks through), or
+ * a frame made transparent or covered by the page that embeds it.
  */
 export function visibleInFrames(el: Element): Promise<boolean> {
   const Entry = (globalThis as { IntersectionObserverEntry?: { prototype: object } }).IntersectionObserverEntry;

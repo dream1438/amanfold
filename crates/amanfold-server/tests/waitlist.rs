@@ -17,7 +17,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-fn srv(cfg: Config) -> (Router, Arc<MemoryMailer>) {
+fn srv(cfg: Config) -> (Srv, Arc<MemoryMailer>) {
     let mail = Arc::new(MemoryMailer::default());
     let state = AppState::new(
         cfg,
@@ -25,17 +25,32 @@ fn srv(cfg: Config) -> (Router, Arc<MemoryMailer>) {
         store::open(":memory:").unwrap(),
         mail.clone(),
     );
-    (app(state), mail)
+    (
+        Srv {
+            app: app(state.clone()),
+            state,
+        },
+        mail,
+    )
 }
 
-async fn post(app: &Router, path: &str, body: Value) -> (StatusCode, Value) {
+/// The router, and the state to wait on: mail goes out after the
+/// response (S21).
+#[derive(Clone)]
+struct Srv {
+    app: Router,
+    state: Arc<AppState>,
+}
+
+async fn post(app: &Srv, path: &str, body: Value) -> (StatusCode, Value) {
     let req = Request::builder()
         .method(Method::POST)
         .uri(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
+    let resp = app.app.clone().oneshot(req).await.unwrap();
+    app.state.settle().await;
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     (
@@ -225,18 +240,21 @@ async fn cors_only_for_listed_origins_and_only_on_the_waitlist() {
             .map(|v| v.to_str().unwrap().to_string())
     };
     let r = app
+        .app
         .clone()
         .oneshot(preflight("https://amanfold.com", "/v1/waitlist"))
         .await
         .unwrap();
     assert_eq!(allow(&r).as_deref(), Some("https://amanfold.com"));
     let r = app
+        .app
         .clone()
         .oneshot(preflight("https://evil.example", "/v1/waitlist"))
         .await
         .unwrap();
     assert_eq!(allow(&r), None);
     let r = app
+        .app
         .clone()
         .oneshot(preflight("https://amanfold.com", "/v1/prelogin"))
         .await

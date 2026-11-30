@@ -2,7 +2,7 @@
 // shortcut); nothing is ever filled when a page loads.
 
 import { loadCore } from "./core.ts";
-import { originOf, planCard, planLogin, type Frame, type ScannedFrame } from "./policy.ts";
+import { originOf, planCard, planLogin, valuesForFrame, type Frame, type ScannedFrame } from "./policy.ts";
 import type { ContentReq, FillResult, FillValues, ItemView, ScanResult, Strength } from "../shared/types.ts";
 
 const field = (i: ItemView, name: string) => i.fields.find((f) => f.name === name)?.value;
@@ -37,12 +37,15 @@ async function scanAll(tabId: number): Promise<ScannedFrame[]> {
   });
 }
 
-async function deliver(tabId: number, targets: Frame[], values: FillValues, result: FillResult) {
+async function deliver(tabId: number, targets: ScannedFrame[], values: FillValues, result: FillResult) {
   for (const f of targets) {
+    // Each frame gets only the values it has fields for.
+    const own = valuesForFrame(f.scan, values);
+    if (Object.keys(own).length === 0) continue;
     const r = await send<{ filled: number; skippedHidden: number }>(tabId, f, {
       type: "fill",
       origin: originOf(f.url),
-      values,
+      values: own,
     });
     if (r) {
       result.filled += r.filled;

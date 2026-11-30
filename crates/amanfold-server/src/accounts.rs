@@ -308,19 +308,25 @@ pub async fn signup_email(
     if !st.cfg.require_email_verification {
         return Ok(accepted());
     }
-    let e = email.clone();
-    let mail = st
-        .db(move |c| {
-            if account_by_email(c, &e)?.is_some() {
-                Ok(Mail::AlreadyRegistered)
-            } else {
-                Ok(Mail::SignupCode {
-                    code: store_code(c, &e, "signup")?,
-                })
-            }
-        })
-        .await?;
-    st.mailer.send(&email, mail);
+    // After the response, so its timing does not tell whether the address
+    // has an account (only the new-account branch writes a code).
+    let s = st.clone();
+    st.after_response(async move {
+        let e = email.clone();
+        let mail = s
+            .db(move |c| {
+                if account_by_email(c, &e)?.is_some() {
+                    Ok(Mail::AlreadyRegistered)
+                } else {
+                    Ok(Mail::SignupCode {
+                        code: store_code(c, &e, "signup")?,
+                    })
+                }
+            })
+            .await?;
+        s.mailer.send(&email, mail);
+        Ok(())
+    });
     Ok(accepted())
 }
 
@@ -856,16 +862,21 @@ pub async fn recovery_email(
     if !st.cfg.require_email_verification {
         return Ok(accepted());
     }
-    let e = email.clone();
-    let code = st
-        .db(move |c| match account_by_email(c, &e)? {
-            Some(_) => Ok(Some(store_code(c, &e, PURPOSE_RECOVER)?)),
-            None => Ok(None),
-        })
-        .await?;
-    if let Some(code) = code {
-        st.mailer.send(&email, Mail::RecoveryCode { code });
-    }
+    // After the response: only a known address writes a code (S21).
+    let s = st.clone();
+    st.after_response(async move {
+        let e = email.clone();
+        let code = s
+            .db(move |c| match account_by_email(c, &e)? {
+                Some(_) => Ok(Some(store_code(c, &e, PURPOSE_RECOVER)?)),
+                None => Ok(None),
+            })
+            .await?;
+        if let Some(code) = code {
+            s.mailer.send(&email, Mail::RecoveryCode { code });
+        }
+        Ok(())
+    });
     Ok(accepted())
 }
 

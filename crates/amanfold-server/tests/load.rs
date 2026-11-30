@@ -120,7 +120,13 @@ async fn new_user(app: &Router, mail: &MemoryMailer, i: usize, items: usize) -> 
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED);
-    let code = mail.last_code(&email).unwrap();
+    // The code is mailed after the response (S21).
+    let code = loop {
+        if let Some(c) = mail.last_code(&email) {
+            break c;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    };
     let na = tokio::task::spawn_blocking(|| create_account("load test password 1".into()))
         .await
         .unwrap()

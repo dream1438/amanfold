@@ -177,7 +177,11 @@ export async function autoLockCheck() {
   if (last !== undefined && expired(last, settings.autoLockMinutes)) await lock();
 }
 
+/** Called whenever the vault locks (by the person or the auto-lock). */
+export const onLock: (() => void)[] = [];
+
 export async function lock() {
+  for (const f of onLock) f();
   if (open) {
     for (const v of open.vaults.values()) v.free();
     open.account.free();

@@ -104,7 +104,7 @@ pub fn purge(c: &rusqlite::Connection) -> rusqlite::Result<()> {
 /// valid address). Mails a confirmation link unless the address is already
 /// confirmed, left the list, or has had [`MAX_SENDS`] links already.
 pub async fn join(
-    st: St,
+    State(st): St,
     ip: ClientIp,
     Json(req): Json<JoinReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
@@ -116,85 +116,91 @@ pub async fn join(
     st.limiter
         .hit(&format!("waitlist-email:{email}"), st.cfg.limits.mail_email)?;
 
-    let token = random32();
-    let hash = token_hash(&token);
-    let to = email.clone();
-    let send = st
-        .db(move |c| {
-            purge(c)?;
-            let now = now_secs() as i64;
-            let confirmed: Option<i64> = c
-                .query_row(
-                    "SELECT confirmed FROM waitlist WHERE email = ?1",
-                    params![email],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if confirmed == Some(1) {
-                return Ok(false); // already on the list: change nothing
-            }
-            let eh = email_hash(&email);
-            let (sends, left): (i64, i64) = c
-                .query_row(
-                    "SELECT sends, left_list FROM waitlist_mail WHERE email_hash = ?1",
-                    params![eh],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .unwrap_or((0, 0));
-            if left != 0 || sends >= MAX_SENDS {
-                return Ok(false); // left the list, or mailed enough already
-            }
-            let tx = c.transaction()?;
-            if confirmed.is_some() {
-                // Unconfirmed: new link, same start date (it still expires
-                // 7 days after the first request).
+    // After the response, so its timing does not tell whether the address
+    // is already on the list (only some branches write) (S21).
+    let s = st.clone();
+    st.after_response(async move {
+        let token = random32();
+        let hash = token_hash(&token);
+        let to = email.clone();
+        let send = s
+            .db(move |c| {
+                purge(c)?;
+                let now = now_secs() as i64;
+                let confirmed: Option<i64> = c
+                    .query_row(
+                        "SELECT confirmed FROM waitlist WHERE email = ?1",
+                        params![email],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if confirmed == Some(1) {
+                    return Ok(false); // already on the list: change nothing
+                }
+                let eh = email_hash(&email);
+                let (sends, left): (i64, i64) = c
+                    .query_row(
+                        "SELECT sends, left_list FROM waitlist_mail WHERE email_hash = ?1",
+                        params![eh],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?
+                    .unwrap_or((0, 0));
+                if left != 0 || sends >= MAX_SENDS {
+                    return Ok(false); // left the list, or mailed enough already
+                }
+                let tx = c.transaction()?;
+                if confirmed.is_some() {
+                    // Unconfirmed: new link, same start date (it still expires
+                    // 7 days after the first request).
+                    tx.execute(
+                        "UPDATE waitlist SET lang = ?2, plan = ?3, token_hash = ?4 WHERE email = ?1",
+                        params![email, lang, plan, hash],
+                    )?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO waitlist (email, lang, plan, confirmed, token_hash, created_at)
+                         VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+                        params![email, lang, plan, hash, now],
+                    )?;
+                }
                 tx.execute(
-                    "UPDATE waitlist SET lang = ?2, plan = ?3, token_hash = ?4 WHERE email = ?1",
-                    params![email, lang, plan, hash],
+                    "INSERT INTO waitlist_mail (email_hash, sends, left_list, first_at) VALUES (?1, 1, 0, ?2)
+                     ON CONFLICT (email_hash) DO UPDATE SET sends = sends + 1",
+                    params![eh, now],
                 )?;
+                tx.commit()?;
+                Ok(true)
+            })
+            .await?;
+        // A separate daily budget, so the waitlist can never use up the mail
+        // quota that sign-up and recovery codes depend on. Counted only for
+        // mail actually sent, so requests that send nothing (already listed,
+        // limits reached) cannot close the waitlist for everyone.
+        if send
+            && s
+                .limiter
+                .hit("waitlist-global", s.cfg.limits.waitlist_global)
+                .is_ok()
+        {
+            let site = s.cfg.site_url.trim_end_matches('/');
+            let prefix = if lang == "en" {
+                String::new()
             } else {
-                tx.execute(
-                    "INSERT INTO waitlist (email, lang, plan, confirmed, token_hash, created_at)
-                     VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-                    params![email, lang, plan, hash, now],
-                )?;
-            }
-            tx.execute(
-                "INSERT INTO waitlist_mail (email_hash, sends, left_list, first_at) VALUES (?1, 1, 0, ?2)
-                 ON CONFLICT (email_hash) DO UPDATE SET sends = sends + 1",
-                params![eh, now],
-            )?;
-            tx.commit()?;
-            Ok(true)
-        })
-        .await?;
-    // A separate daily budget, so the waitlist can never use up the mail
-    // quota that sign-up and recovery codes depend on. Counted only for
-    // mail actually sent, so requests that send nothing (already listed,
-    // limits reached) cannot close the waitlist for everyone.
-    if send
-        && st
-            .limiter
-            .hit("waitlist-global", st.cfg.limits.waitlist_global)
-            .is_ok()
-    {
-        let site = st.cfg.site_url.trim_end_matches('/');
-        let prefix = if lang == "en" {
-            String::new()
-        } else {
-            format!("/{lang}")
-        };
-        let t = b64(&token);
-        st.mailer.send(
-            &to,
-            Mail::WaitlistConfirm {
-                confirm: format!("{site}{prefix}/beta/confirm/#t={t}"),
-                leave: format!("{site}{prefix}/beta/leave/#t={t}"),
-                arabic: lang == "ar",
-            },
-        );
-    }
+                format!("/{lang}")
+            };
+            let t = b64(&token);
+            s.mailer.send(
+                &to,
+                Mail::WaitlistConfirm {
+                    confirm: format!("{site}{prefix}/beta/confirm/#t={t}"),
+                    leave: format!("{site}{prefix}/beta/leave/#t={t}"),
+                    arabic: lang == "ar",
+                },
+            );
+        }
+        Ok(())
+    });
     Ok((StatusCode::ACCEPTED, Json(json!({}))))
 }
 
