@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::{
     AppState, Authed,
     error::{ApiError, ApiResult},
+    lists,
     mail::Mail,
     normalize_email, now_secs, random_uuid,
     store::{self, Role},
@@ -292,6 +293,11 @@ pub async fn members(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResul
 pub struct GrantReq {
     /// From `Account::grant_vault`, for the member's public keys.
     grant: B64,
+    /// From `Account::sign_member_list`: the vault's next member list,
+    /// adding this member. Required once the vault has member lists,
+    /// unless the newest one already names them with their role.
+    #[serde(default)]
+    member_list: Option<B64>,
 }
 
 /// `PUT /v1/vaults/{id}/members/{account}/grant`: give a member the current
@@ -310,15 +316,29 @@ pub async fn put_grant(
                 "only owners and managers share the key",
             ));
         }
-        if store::membership(&tx, &id, &member)?.is_none() {
-            return Err(ApiError::NotFound);
-        }
+        let (their_role, _) = store::membership(&tx, &id, &member)?.ok_or(ApiError::NotFound)?;
         let me = caller_keys(&tx, &a.account_id)?;
         let (g, canon) = parse_grant(&req.grant.0, &id, row.epoch, &me)?;
         let (pk, _) = store::account_keys(&tx, &member)?.ok_or(ApiError::NotFound)?;
         let theirs: PublicKeys = from_cbor(&pk)?;
         if g.recipient != theirs {
             return Err(ApiError::BadRequest("grant is not for this member's keys"));
+        }
+        // Once the vault has member lists, giving someone the key also adds
+        // them to the list, so other members' devices trust their writes.
+        let listed = lists::lists_member(&tx, &id, &theirs, their_role)?;
+        match req.member_list {
+            Some(l) => {
+                let expected = lists::expected_with(&tx, &id, Some((member, theirs, their_role)))?;
+                let (l, lc) = lists::check(&tx, &id, &l.0, &me, row.epoch, &expected, row.seq)?;
+                lists::store(&tx, &id, &l, &lc)?;
+            }
+            None if !listed && lists::version(&tx, &id)? > 0 => {
+                return Err(ApiError::BadRequest(
+                    "a new member list is needed: update the app",
+                ));
+            }
+            None => {}
         }
         // Never replace a member's grant for this epoch: a manager could
         // otherwise swap the owner's (or another manager's) key for one it
@@ -355,6 +375,10 @@ pub async fn put_grant(
 #[derive(Deserialize)]
 pub struct RoleReq {
     role: Role,
+    /// The vault's next member list with the new role. Required once the
+    /// vault has member lists, if the member has access.
+    #[serde(default)]
+    member_list: Option<B64>,
 }
 
 /// `PUT /v1/vaults/{id}/members/{account}/role`: change a member's role (owner only).
@@ -373,12 +397,28 @@ pub async fn set_role(
             return Err(ApiError::BadRequest("a vault has one owner"));
         }
         let tx = c.transaction()?;
+        let (_, active) = store::membership(&tx, &id, &member)?.ok_or(ApiError::NotFound)?;
         let n = tx.execute(
             "UPDATE members SET role = ?1 WHERE vault_id = ?2 AND account_id = ?3",
             params![req.role.as_str(), id.as_bytes(), member.as_bytes()],
         )?;
         if n == 0 {
             return Err(ApiError::NotFound);
+        }
+        let row = store::vault(&tx, &id)?.ok_or(ApiError::NotFound)?;
+        match req.member_list {
+            Some(l) => {
+                let me = caller_keys(&tx, &a.account_id)?;
+                let expected = lists::expected_with(&tx, &id, None)?;
+                let (l, lc) = lists::check(&tx, &id, &l.0, &me, row.epoch, &expected, row.seq)?;
+                lists::store(&tx, &id, &l, &lc)?;
+            }
+            None if active && lists::version(&tx, &id)? > 0 => {
+                return Err(ApiError::BadRequest(
+                    "a new member list is needed: update the app",
+                ));
+            }
+            None => {}
         }
         if !req.role.can_manage() {
             // Their open invitations go with the manager role.

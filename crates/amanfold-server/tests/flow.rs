@@ -1607,3 +1607,520 @@ async fn invitations_do_not_outlive_the_manager_who_sent_them() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+// ---------------------------------------------------------------------------
+// Signed member lists and paged sync
+// ---------------------------------------------------------------------------
+
+use amanfold_ffi::MemberEntry;
+
+fn entry(keys: Vec<u8>, role: &str) -> MemberEntry {
+    MemberEntry {
+        public_keys: keys,
+        role: role.into(),
+    }
+}
+
+/// Create a vault together with its first member list.
+async fn create_listed_vault(s: &Srv, d: &Device) -> (String, Arc<LocalVault>) {
+    let nv = d.account.create_vault().unwrap();
+    let l = d
+        .account
+        .sign_member_list(
+            nv.vault.clone(),
+            vec![entry(d.account.public_keys(), "owner")],
+        )
+        .unwrap();
+    let (st, r) = s
+        .post(
+            "/v1/vaults",
+            Some(&d.token),
+            json!({ "grant": b64(&nv.grant), "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    nv.vault
+        .update_members(vec![l], 1, vec![d.account.public_keys()])
+        .unwrap();
+    (nv.vault.id(), nv.vault)
+}
+
+/// Members with access, as the server lists them, with one change.
+async fn members_with(
+    s: &Srv,
+    d: &Device,
+    vid: &str,
+    change: Option<(&Device, &str)>,
+    drop: Option<&Device>,
+) -> Vec<MemberEntry> {
+    let (_, ms) = s.get(&format!("/v1/vaults/{vid}/members"), &d.token).await;
+    let mut out: Vec<MemberEntry> = ms["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["active"] == json!(true))
+        .filter(|m| drop.is_none_or(|x| m["account_id"] != json!(x.account.account_id())))
+        .filter(|m| change.is_none_or(|(x, _)| m["account_id"] != json!(x.account.account_id())))
+        .map(|m| entry(bytes(&m["public_keys"]), m["role"].as_str().unwrap()))
+        .collect();
+    if let Some((x, role)) = change {
+        out.push(entry(x.account.public_keys(), role));
+    }
+    out
+}
+
+/// Invite, accept, then grant the key with the next member list.
+async fn add_listed(s: &Srv, by: &Device, v: &Arc<LocalVault>, who: &Device, role: &str) {
+    let vid = v.id();
+    let (st, r) = s
+        .post(
+            &format!("/v1/vaults/{vid}/invites"),
+            Some(&by.token),
+            json!({ "email": who.email, "role": role }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    let (_, inv) = s.get("/v1/invites", &who.token).await;
+    let id = inv["invites"][0]["invite_id"].as_str().unwrap().to_string();
+    let (st, _) = s
+        .post(
+            &format!("/v1/invites/{id}/accept"),
+            Some(&who.token),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let g = by
+        .account
+        .grant_vault(v.clone(), who.account.public_keys())
+        .unwrap();
+    let path = format!(
+        "/v1/vaults/{vid}/members/{}/grant",
+        who.account.account_id()
+    );
+    // Without the list: refused, once the vault has lists.
+    let (st, _) = s
+        .call(
+            Method::PUT,
+            &path,
+            Some(&by.token),
+            Some(json!({ "grant": b64(&g) })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let members = members_with(s, by, &vid, Some((who, role)), None).await;
+    let l = by.account.sign_member_list(v.clone(), members).unwrap();
+    let (st, r) = s
+        .call(
+            Method::PUT,
+            &path,
+            Some(&by.token),
+            Some(json!({ "grant": b64(&g), "member_list": b64(&l) })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{r}");
+}
+
+/// Paged download of everything newer than `since`, then member lists,
+/// verify and merge, upload anything the server lacked.
+async fn paged_sync(
+    s: &Srv,
+    d: &Device,
+    v: &LocalVault,
+    anchors: &[Vec<u8>],
+) -> Result<(u64, usize), String> {
+    let base = format!(
+        "/v1/vaults/{}/sync?since=0&members_since={}&paged=true",
+        v.id(),
+        v.member_list_version()
+    );
+    let (st, first) = s.get(&base, &d.token).await;
+    if st != StatusCode::OK {
+        return Err(format!("sync {st}"));
+    }
+    let seq = first["seq"].as_u64().unwrap();
+    let mut recs: Vec<Vec<u8>> = first["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    let mut pages = 1;
+    let mut page = first.clone();
+    while page["more"] == json!(true) {
+        let (st, p) = s
+            .get(
+                &format!("{base}&after={}&at={seq}", page["next"].as_str().unwrap()),
+                &d.token,
+            )
+            .await;
+        if st != StatusCode::OK {
+            return Err(format!("page {st}"));
+        }
+        assert!(p.get("member_lists").is_none());
+        recs.extend(p["records"].as_array().unwrap().iter().map(bytes));
+        pages += 1;
+        page = p;
+    }
+    let lists: Vec<Vec<u8>> = first["member_lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    v.update_members(
+        lists,
+        first["member_list_version"].as_u64().unwrap(),
+        anchors.to_vec(),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    if first["manifest"].is_null() {
+        return Ok((0, pages));
+    }
+    let up = v
+        .sync(bytes(&first["manifest"]), recs, vec![])
+        .map_err(|e| format!("{e:?}"))?;
+    if !up.is_empty() {
+        let (st, r) = commit(s, d, v, up.into_iter().map(|u| u.record).collect()).await;
+        if st != StatusCode::OK {
+            return Err(format!("commit {st} {r}"));
+        }
+    }
+    Ok((seq, pages))
+}
+
+#[tokio::test]
+async fn signed_member_lists_keep_removed_members_out() {
+    let s = Srv::new();
+    let mum = signup(&s, "mum@example.com").await.device;
+    let dad = signup(&s, "dad@example.com").await.device;
+    let kid = signup(&s, "kid@example.com").await.device;
+    let aunt = signup(&s, "aunt@example.com").await.device;
+    let (vid, mv) = create_listed_vault(&s, &mum).await;
+    let n = mv
+        .create_item(ItemKind::Login, vec![f("title", "Netflix")])
+        .unwrap();
+    assert_eq!(
+        commit(&s, &mum, &mv, vec![n.record]).await.0,
+        StatusCode::OK
+    );
+    add_listed(&s, &mum, &mv, &dad, "manager").await;
+    // Dad, a manager, adds kid as a reader: no safety-number check between
+    // kid and mum needed for kid to trust mum, since dad's list vouches.
+    let mum_keys = mum.account.public_keys();
+    let dad_keys = dad.account.public_keys();
+    let dv = open_vault(&s, &dad, &vid, &mum_keys).await;
+    paged_sync(&s, &dad, &dv, std::slice::from_ref(&mum_keys))
+        .await
+        .unwrap();
+    assert_eq!(dv.member_list_version(), 2);
+    assert_eq!(
+        dv.member_role(dad_keys.clone()).unwrap().as_deref(),
+        Some("manager")
+    );
+    add_listed(&s, &dad, &dv, &kid, "reader").await;
+    let kv = open_vault(&s, &kid, &vid, &dad_keys).await;
+    paged_sync(&s, &kid, &kv, std::slice::from_ref(&dad_keys))
+        .await
+        .unwrap();
+    assert_eq!(titles(&kv), ["Netflix"]);
+    assert_eq!(kv.member_list_version(), 3);
+
+    // Dad cannot make aunt a manager: the server refuses, and so would
+    // every device.
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/invites"),
+            Some(&dad.token),
+            json!({ "email": aunt.email, "role": "manager" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    paged_sync(&s, &dad, &dv, std::slice::from_ref(&mum_keys))
+        .await
+        .unwrap();
+    let bad = members_with(&s, &dad, &vid, Some((&aunt, "manager")), None).await;
+    assert!(dad.account.sign_member_list(dv.clone(), bad).is_err());
+
+    // A list that does not match who has access is refused.
+    paged_sync(&s, &mum, &mv, std::slice::from_ref(&mum_keys))
+        .await
+        .unwrap();
+    let wrong = members_with(&s, &mum, &vid, None, Some(&kid)).await;
+    let l = mum.account.sign_member_list(mv.clone(), wrong).unwrap();
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/member-lists"),
+            Some(&mum.token),
+            json!({ "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Readers cannot publish lists.
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/member-lists"),
+            Some(&kid.token),
+            json!({ "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Mum removes dad and publishes the list without him at once.
+    let (st, _) = s
+        .call(
+            Method::DELETE,
+            &format!("/v1/vaults/{vid}/members/{}", dad.account.account_id()),
+            Some(&mum.token),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let now = members_with(&s, &mum, &vid, None, None).await;
+    assert_eq!(now.len(), 2);
+    let l = mum
+        .account
+        .sign_member_list(mv.clone(), now.clone())
+        .unwrap();
+    let (st, r) = s
+        .post(
+            &format!("/v1/vaults/{vid}/member-lists"),
+            Some(&mum.token),
+            json!({ "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["member_list_version"], json!(4));
+    mv.update_members(vec![l], 4, vec![]).unwrap();
+    paged_sync(&s, &kid, &kv, &[]).await.unwrap();
+    assert_eq!(kv.member_role(dad_keys.clone()).unwrap(), None);
+
+    // Dad kept the old key. With a server on his side, he signs a manifest
+    // adding an item: kid refuses it although dad's keys are "trusted".
+    let evil = dv
+        .create_item(ItemKind::Login, vec![f("title", "Phish")])
+        .unwrap();
+    let m = dv.sign_manifest(dad.account.clone());
+    let (_, cur) = s
+        .get(&format!("/v1/vaults/{vid}/sync?since=0"), &kid.token)
+        .await;
+    let mut recs: Vec<Vec<u8>> = cur["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    recs.push(evil.record);
+    assert!(matches!(
+        kv.sync(m, recs, vec![dad_keys.clone(), mum_keys.clone()]),
+        Err(amanfold_ffi::AmanfoldError::BadSignature)
+    ));
+
+    // Rotation needs a list for the new key, naming the remaining members.
+    let recs: Vec<String> = mv
+        .rotate_key()
+        .unwrap()
+        .iter()
+        .map(|r| b64(&r.record))
+        .collect();
+    let m = mv.sign_manifest(mum.account.clone());
+    let grants: Vec<String> = [mum_keys.clone(), kid.account.public_keys()]
+        .into_iter()
+        .map(|k| b64(&mum.account.grant_vault(mv.clone(), k).unwrap()))
+        .collect();
+    let path = format!("/v1/vaults/{vid}/rotate");
+    let (st, _) = s
+        .post(
+            &path,
+            Some(&mum.token),
+            json!({ "manifest": b64(&m), "records": recs, "grants": grants }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let l = mum.account.sign_member_list(mv.clone(), now).unwrap();
+    let (st, r) = s
+        .post(
+            &path,
+            Some(&mum.token),
+            json!({ "manifest": b64(&m), "records": recs, "grants": grants, "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    mv.commit_accepted().unwrap();
+    mv.update_members(vec![l], 5, vec![]).unwrap();
+
+    // Kid takes the new list, then the new key (granter mum, the owner).
+    let (_, first) = s
+        .get(
+            &format!(
+                "/v1/vaults/{vid}/sync?since=0&members_since={}&paged=true",
+                kv.member_list_version()
+            ),
+            &kid.token,
+        )
+        .await;
+    kv.update_members(
+        first["member_lists"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bytes)
+            .collect(),
+        5,
+        vec![],
+    )
+    .unwrap();
+    let (_, info) = s.get(&format!("/v1/vaults/{vid}"), &kid.token).await;
+    assert_eq!(info["member_list_version"], json!(5));
+    let g = bytes(&info["grants"].as_array().unwrap().last().unwrap()["grant"]);
+    // A grant "from dad" would be refused: not a manager in kid's list.
+    assert!(
+        kid.account
+            .accept_rotation(
+                kv.clone(),
+                g.clone(),
+                dad_keys.clone(),
+                bytes(&first["manifest"]),
+                vec![]
+            )
+            .is_err()
+    );
+    kid.account
+        .accept_rotation(
+            kv.clone(),
+            g,
+            mum_keys.clone(),
+            bytes(&first["manifest"]),
+            vec![],
+        )
+        .unwrap();
+    paged_sync(&s, &kid, &kv, &[]).await.unwrap();
+    assert_eq!(kv.epoch(), 1);
+    assert_eq!(titles(&kv), ["Netflix"]);
+}
+
+#[tokio::test]
+async fn an_older_vault_gets_its_first_member_list_from_the_owner() {
+    let s = Srv::new();
+    let mum = signup(&s, "mum@example.com").await.device;
+    let dad = signup(&s, "dad@example.com").await.device;
+    // Made by an app from before member lists, shared the old way.
+    let (vid, mv) = create_vault(&s, &mum).await;
+    join_vault(&s, &mum, &mv, &dad, true).await;
+    let mum_keys = mum.account.public_keys();
+    let dv = open_vault(&s, &dad, &vid, &mum_keys).await;
+    // No lists yet: devices keep the old rules.
+    paged_sync(&s, &dad, &dv, std::slice::from_ref(&mum_keys))
+        .await
+        .unwrap();
+    assert_eq!(dv.member_list_version(), 0);
+    // Dad (not the owner) cannot start the history.
+    let all = members_with(&s, &mum, &vid, None, None).await;
+    assert!(
+        dad.account
+            .sign_member_list(dv.clone(), all.clone())
+            .is_err()
+    );
+    // Mum's app does, naming everyone with access.
+    let l = mum.account.sign_member_list(mv.clone(), all).unwrap();
+    let (st, r) = s
+        .post(
+            &format!("/v1/vaults/{vid}/member-lists"),
+            Some(&mum.token),
+            json!({ "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    // A second "first" list is a conflict.
+    let (st, _) = s
+        .post(
+            &format!("/v1/vaults/{vid}/member-lists"),
+            Some(&mum.token),
+            json!({ "member_list": b64(&l) }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    mv.update_members(vec![l], 1, vec![mum_keys.clone()])
+        .unwrap();
+    // Dad's device takes it: signed by mum, who shared the vault with him.
+    paged_sync(&s, &dad, &dv, std::slice::from_ref(&mum_keys))
+        .await
+        .unwrap();
+    assert_eq!(dv.member_list_version(), 1);
+    // A device that trusts nobody in the history refuses it.
+    let dv2 = open_vault(&s, &dad, &vid, &mum_keys).await;
+    assert!(paged_sync(&s, &dad, &dv2, &[]).await.is_err());
+    // From now on the server cannot drop the list: a device that has one
+    // refuses an answer without it.
+    assert!(matches!(
+        dv.update_members(vec![], 0, vec![]),
+        Err(amanfold_ffi::AmanfoldError::Rollback { .. })
+    ));
+}
+
+#[tokio::test]
+async fn sync_comes_in_pages() {
+    let s = Srv::new();
+    let me = signup(&s, "me@example.com").await.device;
+    let (vid, v) = create_listed_vault(&s, &me).await;
+    let n = amanfold_server::vaults::PAGE_RECORDS * 2 + 7;
+    let recs: Vec<Vec<u8>> = (0..n)
+        .map(|i| {
+            v.create_item(ItemKind::SecureNote, vec![f("title", &format!("note {i}"))])
+                .unwrap()
+                .record
+        })
+        .collect();
+    let (st, r) = commit(&s, &me, &v, recs).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let keys = me.account.public_keys();
+    // A second device pages through everything.
+    let other = me
+        .account
+        .open_vault(
+            {
+                let (_, r) = s.get(&format!("/v1/vaults/{vid}"), &me.token).await;
+                bytes(&r["grants"][0]["grant"])
+            },
+            keys.clone(),
+            None,
+        )
+        .unwrap();
+    let (_, pages) = paged_sync(&s, &me, &other, std::slice::from_ref(&keys))
+        .await
+        .unwrap();
+    assert_eq!(pages, 3);
+    assert_eq!(other.items(false).len(), n);
+    // Older apps still get it all at once.
+    let (_, all) = s
+        .get(&format!("/v1/vaults/{vid}/sync?since=0"), &me.token)
+        .await;
+    assert_eq!(all["records"].as_array().unwrap().len(), n);
+    assert_eq!(all["more"], json!(false));
+    // A write between pages: the next page is a conflict, start over.
+    let (_, first) = s
+        .get(
+            &format!("/v1/vaults/{vid}/sync?since=0&paged=true"),
+            &me.token,
+        )
+        .await;
+    assert_eq!(first["more"], json!(true));
+    let e = v
+        .create_item(ItemKind::SecureNote, vec![f("title", "late")])
+        .unwrap();
+    assert_eq!(commit(&s, &me, &v, vec![e.record]).await.0, StatusCode::OK);
+    let (st, _) = s
+        .get(
+            &format!(
+                "/v1/vaults/{vid}/sync?since=0&paged=true&after={}&at={}",
+                first["next"].as_str().unwrap(),
+                first["seq"]
+            ),
+            &me.token,
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // Starting over picks the late item up.
+    let (_, pages) = paged_sync(&s, &me, &other, &[]).await.unwrap();
+    assert_eq!((pages, other.items(false).len()), (3, n + 1));
+}

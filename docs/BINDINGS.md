@@ -74,6 +74,17 @@ the old grant and call `account.acceptRotation(vault, newGrant, granterKeys)`.
 remove a member: `vault.rotateKey()`, upload the records, then grant the new
 key to the remaining members only.
 
+**Member lists.** Shared vaults carry a signed member list (SECURITY.md,
+*Signed member lists*). Before `vault.sync`, pass the lists from the sync
+answer to `vault.updateMembers(lists, serverVersion, anchors)` (anchors: your
+keys, the granter's, verified contacts'); from then on the list, not
+`trustedWriters`, decides who may write. With every membership change, sign
+the next list with `account.signMemberList(vault, members)` naming everyone
+with access afterwards, send it with the change, and on success pass it to
+`vault.updateMembers([list], vault.memberListVersion() + 1, [])`. For a
+rotation, sign it after `rotateKey()`. `vault.memberRole(keys)` reads a role
+from the list. Downloads come in pages; see SERVER.md.
+
 **Forgot password.** `recoverAccount(bundle, words)`, then
 `account.changePassword(newPassword, secretKey)`: upload the new bundle with
 the new registration, then `account.updateBundle(bundle)`. The server asks

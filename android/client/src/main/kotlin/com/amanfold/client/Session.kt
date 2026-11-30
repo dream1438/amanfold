@@ -8,6 +8,7 @@ import com.amanfold.core.ItemView
 import com.amanfold.core.LocalVault
 import com.amanfold.core.LoginMatch
 import com.amanfold.core.LoginSession
+import com.amanfold.core.MemberEntry
 import com.amanfold.core.checkSecretKey
 import com.amanfold.core.fingerprint
 import com.amanfold.core.grantGranter
@@ -584,6 +585,7 @@ class Amanfold(
                 for (id in o.vaults.keys.toList()) {
                     try {
                         syncVault(o, id, api)
+                        startList(o, id, api)
                         val row = list.firstOrNull { it.str("vault_id") == id }
                         if (row?.bool("needs_rotation") == true && Role.of(stored().vaults[id]?.role ?: "reader").canManage) {
                             rotate(o, id, api)
@@ -631,6 +633,56 @@ class Amanfold(
     private fun writers(o: Open, s: StoredAccount): List<ByteArray> = listOf(o.me) + s.contacts.values.map { B64.decode(it.keys) }
 
     private fun members(api: Api, vaultId: String) = api.get("/v1/vaults/$vaultId/members")["members"]!!.jsonArray.map { it.jsonObject }
+
+    private fun activeMembers(api: Api, vaultId: String) = members(api, vaultId).filter { it.bool("active") }
+
+    /** The vault has a signed member list: from then on it, not the server, says who may write. */
+    private fun listed(v: LocalVault) = v.memberListVersion() > 0uL
+
+    /** Sign the vault's next member list, naming exactly [rows] (everyone with access). */
+    private fun signList(o: Open, v: LocalVault, rows: List<JsonObject>): ByteArray =
+        o.account.signMemberList(v, rows.map { MemberEntry(B64.decode(it.need("public_keys")), it.need("role")) })
+
+    /** Take a list the server just accepted from this device. */
+    private fun tookList(v: LocalVault, list: ByteArray) {
+        v.updateMembers(listOf(list), v.memberListVersion() + 1uL, emptyList())
+    }
+
+    /**
+     * Everything the server has for a vault since [since], in pages, so
+     * neither side holds a whole large vault in one answer. If the vault
+     * changes between pages the server answers 409 and the caller retries.
+     */
+    private fun fetchSync(api: Api, id: String, since: Long, membersSince: ULong): Pair<JsonObject, List<ByteArray>> {
+        val base = "/v1/vaults/$id/sync?since=$since&members_since=$membersSince&paged=true"
+        val first = api.get(base)
+        val records = mutableListOf<ByteArray>()
+        var page = first
+        var n = 0
+        while (true) {
+            (page["records"] as? JsonArray ?: JsonArray(emptyList())).mapTo(records) { B64.decode(it.jsonPrimitive.content) }
+            val next = page.str("next")
+            if (!page.bool("more") || next == null) break
+            if (++n > 10_000) throw ApiException(500, "too_many_pages", "too many pages")
+            page = api.get("$base&after=$next&at=${first.long("seq")}")
+        }
+        return first to records
+    }
+
+    /**
+     * A shared vault made before member lists gets its first one from its
+     * owner, naming everyone who has access now. From then on every device
+     * holds the vault to it.
+     */
+    private fun startList(o: Open, id: String, api: Api) {
+        val sv = stored().vaults[id] ?: return
+        val v = o.vaults[id] ?: return
+        if (id == o.personalId || sv.role != "owner" || listed(v)) return
+        val list = signList(o, v, activeMembers(api, id))
+        api.post("/v1/vaults/$id/member-lists", buildJsonObject { put("member_list", B64.encode(list)) })
+        tookList(v, list)
+        putVault(sv.copy(cache = B64.encode(v.exportCache())))
+    }
 
     /** Open vaults newly shared with this account; drop ones it left. */
     private fun discover(o: Open, api: Api): List<JsonObject> {
@@ -690,16 +742,23 @@ class Amanfold(
         val s = stored()
         var sv = s.vaults[id] ?: return
         val v = o.vaults[id] ?: return
-        val r = api.get("/v1/vaults/$id/sync?since=${sv.seq}")
+        val (r, records) = fetchSync(api, id, sv.seq, v.memberListVersion())
+        // The vault's signed member list first: it decides who may write and
+        // who may hand out a new key. The core refuses a list the server went
+        // back on, left out or made up.
+        val lists = (r["member_lists"] as? JsonArray ?: JsonArray(emptyList())).map { B64.decode(it.jsonPrimitive.content) }
+        v.updateMembers(lists, (r.long("member_list_version") ?: 0L).toULong(), writers(o, s))
         if ((r.long("epoch") ?: 0) > v.epoch().toLong()) {
             // Someone removed a member and moved the vault to a new key. Only
-            // an owner or manager whose safety number was compared may do
-            // that, and the core takes the key only together with the vault's
-            // manifest, signed by a verified writer and proving that exact key.
+            // an owner or manager may do that (by the vault's signed member
+            // list, or for a vault without one, an owner or manager whose
+            // safety number was compared), and the core takes the key only
+            // together with the vault's manifest, signed by a writer and
+            // proving that exact key.
             val grant = newestGrant(api, id)
             val granter = B64.encode(grantGranter(B64.decode(grant)))
-            val mayRotate = granter == o.meB64 || (trusted(o, s, granter) && members(api, id).any {
-                it.bool("active") && it.str("public_keys") == granter && Role.of(it.str("role") ?: "reader").canManage
+            val mayRotate = granter == o.meB64 || listed(v) || (trusted(o, s, granter) && activeMembers(api, id).any {
+                it.str("public_keys") == granter && Role.of(it.str("role") ?: "reader").canManage
             })
             val current = r.str("manifest")
             if (!mayRotate || current == null) throw AmanfoldException.BadSignature()
@@ -710,7 +769,6 @@ class Amanfold(
         val pending = sv.pending.toMutableMap()
         val manifest = r.str("manifest")
         if (manifest != null) {
-            val records = (r["records"] as? JsonArray ?: JsonArray(emptyList())).map { B64.decode(it.jsonPrimitive.content) }
             for (up in v.sync(B64.decode(manifest), records, writers(o, s))) {
                 if (canWrite) pending[up.id] = B64.encode(up.record)
             }
@@ -740,7 +798,8 @@ class Amanfold(
         val s = stored()
         val sv = s.vaults[id] ?: throw IllegalArgumentException("no such vault")
         val v = o.vaults[id] ?: throw IllegalArgumentException("no such vault")
-        val keys = members(api, id).filter { it.bool("active") }.map { m ->
+        val active = activeMembers(api, id)
+        val keys = active.map { m ->
             when {
                 m.str("account_id") == s.accountId -> o.meB64
                 s.contacts[m.str("account_id")]?.keys == m.str("public_keys") -> m.need("public_keys")
@@ -751,12 +810,17 @@ class Amanfold(
         try {
             val grants = keys.map { B64.encode(o.account.grantVault(v, B64.decode(it))) }
             val manifest = v.signManifest(o.account)
-            val r = api.post("/v1/vaults/$id/rotate", JsonObject(mapOf(
+            // Signed after the new key, so the list proves it.
+            val list = if (listed(v)) signList(o, v, active) else null
+            val body = mutableMapOf(
                 "manifest" to JsonPrimitive(B64.encode(manifest)),
                 "records" to JsonArray(records.map { JsonPrimitive(B64.encode(it.record)) }),
                 "grants" to JsonArray(grants.map(::JsonPrimitive)),
-            )))
+            )
+            if (list != null) body["member_list"] = JsonPrimitive(B64.encode(list))
+            val r = api.post("/v1/vaults/$id/rotate", JsonObject(body))
             v.commitAccepted()
+            if (list != null) tookList(v, list)
             putVault(
                 sv.copy(
                     grant = grants[keys.indexOf(o.meB64)],
@@ -824,8 +888,14 @@ class Amanfold(
             withContext(io) {
                 val nv = o.account.createVault()
                 val grant = B64.encode(nv.grant)
-                apiNow().post("/v1/vaults", buildJsonObject { put("grant", grant) })
                 val v = nv.vault
+                // A shared vault starts its signed member list with just its owner.
+                val list = o.account.signMemberList(v, listOf(MemberEntry(o.me, "owner")))
+                apiNow().post("/v1/vaults", buildJsonObject {
+                    put("grant", grant)
+                    put("member_list", B64.encode(list))
+                })
+                v.updateMembers(listOf(list), 1uL, listOf(o.me))
                 val id = v.id()
                 o.vaults[id] = v
                 val title = name.trim().ifEmpty { if (kind == VaultKind.Team) "Team" else "Family" }
@@ -937,7 +1007,22 @@ class Amanfold(
                 val v = o.vaults[vaultId]
                 if (sv != null && v != null && !m.bool("active") && Role.of(sv.role).canManage) {
                     val grant = o.account.grantVault(v, B64.decode(keys))
-                    api.put("/v1/vaults/$vaultId/members/$accountId/grant", buildJsonObject { put("grant", B64.encode(grant)) })
+                    // Adding them to the vault's signed member list makes
+                    // every other member's device accept their changes.
+                    val list = if (listed(v)) {
+                        syncVault(o, vaultId, api)
+                        signList(o, v, activeMembers(api, vaultId) + m)
+                    } else {
+                        null
+                    }
+                    api.put("/v1/vaults/$vaultId/members/$accountId/grant", buildJsonObject {
+                        put("grant", B64.encode(grant))
+                        if (list != null) put("member_list", B64.encode(list))
+                    })
+                    if (list != null) {
+                        tookList(v, list)
+                        stored().vaults[vaultId]?.let { putVault(it.copy(cache = B64.encode(v.exportCache()))) }
+                    }
                 }
             }
         }
@@ -945,8 +1030,30 @@ class Amanfold(
     }
 
     suspend fun setRole(vaultId: String, accountId: String, role: Role) {
-        withContext(io) {
-            apiNow().put("/v1/vaults/$vaultId/members/$accountId/role", buildJsonObject { put("role", role.wire) })
+        mutex.withLock {
+            val o = need()
+            withContext(io) {
+                val api = apiNow()
+                val v = o.vaults[vaultId]
+                var list: ByteArray? = null
+                if (v != null && listed(v)) {
+                    syncVault(o, vaultId, api)
+                    val rows = activeMembers(api, vaultId)
+                    if (rows.any { it.str("account_id") == accountId }) {
+                        list = signList(o, v, rows.map {
+                            if (it.str("account_id") == accountId) JsonObject(it + ("role" to JsonPrimitive(role.wire))) else it
+                        })
+                    }
+                }
+                api.put("/v1/vaults/$vaultId/members/$accountId/role", buildJsonObject {
+                    put("role", role.wire)
+                    if (list != null) put("member_list", B64.encode(list))
+                })
+                if (v != null && list != null) {
+                    tookList(v, list)
+                    stored().vaults[vaultId]?.let { putVault(it.copy(cache = B64.encode(v.exportCache()))) }
+                }
+            }
         }
     }
 
@@ -958,6 +1065,13 @@ class Amanfold(
                 val api = apiNow()
                 api.delete("/v1/vaults/$vaultId/members/$accountId")
                 syncVault(o, vaultId, api)
+                // Every device stops trusting them at once, before the new key is out.
+                val v = o.vaults[vaultId]
+                if (v != null && listed(v)) {
+                    val list = signList(o, v, activeMembers(api, vaultId))
+                    api.post("/v1/vaults/$vaultId/member-lists", buildJsonObject { put("member_list", B64.encode(list)) })
+                    tookList(v, list)
+                }
                 rotate(o, vaultId, api)
             }
             _revision.value++

@@ -34,6 +34,7 @@ use amanfold_core::{
     kdf::{AccountSecrets, SecretKey},
     keys::{AccountKeys, PublicKeys},
     manifest::SignedManifest,
+    members::{Member, MemberRole, SignedMemberList},
     site,
     sync::{self, EncryptedRecord},
     totp::Totp,
@@ -245,6 +246,16 @@ pub struct FieldInput {
     pub name: String,
     /// New value.
     pub value: String,
+}
+
+/// One member of a shared vault, for [`Account::sign_member_list`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MemberEntry {
+    /// Their public keys (as the server lists them).
+    pub public_keys: Vec<u8>,
+    /// `owner`, `manager`, `writer` or `reader`.
+    pub role: String,
 }
 
 /// A field as shown to the person.
@@ -791,8 +802,38 @@ impl Account {
             .map(|k| public_keys(k))
             .collect::<Result<Vec<_>>>()?;
         let vk = vault::accept(&g, &self.keys, &granter)?;
-        lock(&vault.inner).rekey(vk, &m, &writers)?;
+        let mut v = lock(&vault.inner);
+        // With a signed member list, only its owner or managers may.
+        v.check_rotation_granter(&granter)?;
+        v.rekey(vk, &m, &writers)?;
         Ok(())
+    }
+
+    /// Sign `vault`'s next member list (its first, if it has none) naming
+    /// `members` as everyone with access and their roles, after a change:
+    /// a new member's grant, a role change, or a key rotation (sign after
+    /// [`LocalVault::rotate_key`], so the list proves the new key). Upload
+    /// it with that change; once the server accepts it, pass it to
+    /// [`LocalVault::update_members`]. Fails if this account may not make
+    /// the change (only owners and managers sign, and managers cannot add
+    /// managers or touch the owner).
+    pub fn sign_member_list(
+        &self,
+        vault: Arc<LocalVault>,
+        members: Vec<MemberEntry>,
+    ) -> Result<Vec<u8>> {
+        let members = members
+            .iter()
+            .map(|m| {
+                Ok(Member {
+                    keys: public_keys(&m.public_keys)?,
+                    role: MemberRole::parse(&m.role)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(enc(
+            &lock(&vault.inner).sign_member_list(&self.keys, members)?
+        ))
     }
 
     /// Set a new master password (also after recovery). Runs Argon2id.
@@ -1070,6 +1111,50 @@ impl LocalVault {
             clock.observe(i.last_modified(), now);
         }
         Ok(up.iter().map(SavedItem::of).collect())
+    }
+
+    /// Version of the newest signed member list this device took (0 if
+    /// the vault has none yet). Ask the server for lists newer than this.
+    pub fn member_list_version(&self) -> u64 {
+        lock(&self.inner).member_list_version()
+    }
+
+    /// Take the vault's signed member lists from a sync: `lists` newer than
+    /// [`LocalVault::member_list_version`] (all of them, when it is 0),
+    /// oldest first, and `server_version` the newest the server holds.
+    /// `anchors` are the keys this device already trusts: this account's,
+    /// the vault's granter's and verified contacts'. Do this before
+    /// [`LocalVault::sync`]: from then on only the list's owner, managers
+    /// and writers are accepted as writers, whatever `trusted_writers` says.
+    /// Fails with `Rollback` if the server went back or withheld a list,
+    /// and `BadSignature` if the history does not check out. Returns
+    /// whether anything changed.
+    pub fn update_members(
+        &self,
+        lists: Vec<Vec<u8>>,
+        server_version: u64,
+        anchors: Vec<Vec<u8>>,
+    ) -> Result<bool> {
+        let lists = lists
+            .iter()
+            .map(|l| dec::<SignedMemberList>(l))
+            .collect::<Result<Vec<_>>>()?;
+        let anchors = anchors
+            .iter()
+            .map(|k| public_keys(k))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(lock(&self.inner).update_members(&lists, server_version, &anchors)?)
+    }
+
+    /// The role the vault's signed member list gives `public_keys`
+    /// (`owner`, `manager`, `writer`, `reader`), or `None` if the list does
+    /// not name them or the vault has no list yet.
+    pub fn member_role(&self, public_keys_bytes: Vec<u8>) -> Result<Option<String>> {
+        let k = public_keys(&public_keys_bytes)?;
+        Ok(lock(&self.inner)
+            .member_list()
+            .and_then(|l| l.role_of(&k))
+            .map(|r| r.as_str().to_string()))
     }
 
     /// Sign this device's view of the vault, to upload together with its

@@ -56,6 +56,7 @@ use zeroize::Zeroizing;
 pub mod accounts;
 pub mod error;
 pub mod limits;
+pub mod lists;
 pub mod mail;
 pub mod sharing;
 pub mod store;
@@ -446,6 +447,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/v1/vaults/{id}/rotate", post(vaults::rotate).layer(big))
         // Sharing
         .route("/v1/vaults/{id}/members", get(sharing::members))
+        .route("/v1/vaults/{id}/member-lists", post(lists::publish))
         .route(
             "/v1/vaults/{id}/members/{account}",
             delete(sharing::remove_member),

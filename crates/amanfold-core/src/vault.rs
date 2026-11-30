@@ -20,6 +20,7 @@ use crate::{
     item::Item,
     keys::{self, AccountKeys, PublicKeys, Sealed},
     manifest,
+    members::{Member, SignedMemberList, check_chain},
     sync::{self, EncryptedRecord},
 };
 
@@ -181,6 +182,10 @@ pub struct Vault {
     /// one without a proof is refused. Manifests from app versions before
     /// the proof are accepted only until then.
     key_proofs: bool,
+    /// The newest signed member list this device accepted, if the vault has
+    /// one. From then on it alone decides who may write and who may hand
+    /// out a new key; the server cannot take it back.
+    members: Option<SignedMemberList>,
 }
 
 impl Vault {
@@ -196,6 +201,7 @@ impl Vault {
             last_seq: None,
             quarantined: BTreeSet::new(),
             key_proofs: false,
+            members: None,
         }
     }
 
@@ -372,6 +378,17 @@ impl Vault {
         trusted_writers: &[PublicKeys],
         now_ms: u64,
     ) -> Result<Vec<EncryptedRecord>> {
+        let listed;
+        let trusted_writers = match &self.members {
+            Some(l) => {
+                if l.body.epoch != self.key.epoch() {
+                    return Err(Error::Rollback("member list does not match the vault key"));
+                }
+                listed = l.writers();
+                &listed[..]
+            }
+            None => trusted_writers,
+        };
         let body = manifest.verify(trusted_writers)?;
         if body.vault_id != self.key.id() {
             return Err(Error::Malformed("manifest for another vault"));
@@ -473,6 +490,8 @@ struct CacheBody {
     quarantined: Vec<Uuid>,
     #[serde(default)]
     key_proofs: bool,
+    #[serde(default)]
+    members: Option<SignedMemberList>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -525,6 +544,7 @@ impl Vault {
                 .collect(),
             quarantined: self.quarantined.iter().copied().collect(),
             key_proofs: self.key_proofs,
+            members: self.members.clone(),
         };
         aead::seal(
             self.key.key(),
@@ -553,6 +573,7 @@ impl Vault {
         v.base = body.base.iter().map(|(k, d)| (*k, d.0)).collect();
         v.quarantined = body.quarantined.iter().copied().collect();
         v.key_proofs = body.key_proofs;
+        v.members = body.members;
         Ok(v)
     }
 
@@ -581,6 +602,21 @@ impl Vault {
         if next.epoch() <= self.key.epoch() {
             return Err(Error::Rollback("vault key is not newer"));
         }
+        let listed;
+        let trusted_writers = match &self.members {
+            Some(l) => {
+                // A rotation publishes a list under the new key with it.
+                if l.body.epoch != next.epoch() {
+                    return Err(Error::Rollback(
+                        "new vault key came without a member list for it",
+                    ));
+                }
+                l.check_key_proof(&next)?;
+                listed = l.writers();
+                &listed[..]
+            }
+            None => trusted_writers,
+        };
         let body = manifest.verify(trusted_writers)?;
         if body.vault_id != next.id() || body.epoch != next.epoch() {
             return Err(Error::Rollback(
@@ -597,6 +633,110 @@ impl Vault {
         self.key = next;
         self.key_proofs = true;
         Ok(())
+    }
+
+    /// The newest signed member list this device accepted.
+    pub fn member_list(&self) -> Option<&SignedMemberList> {
+        self.members.as_ref()
+    }
+
+    /// Version of [`Vault::member_list`], 0 if the vault has none yet. Ask
+    /// the server for lists newer than this.
+    pub fn member_list_version(&self) -> u64 {
+        self.members.as_ref().map_or(0, |l| l.body.version)
+    }
+
+    /// Check that `granter` may hand out a new key for this vault: an owner
+    /// or manager in its member list. Vaults without a list leave this to
+    /// the app (owners and managers whose safety number was compared).
+    pub fn check_rotation_granter(&self, granter: &PublicKeys) -> Result<()> {
+        match &self.members {
+            Some(l) if !l.can_manage(granter) => Err(Error::BadSignature),
+            _ => Ok(()),
+        }
+    }
+
+    /// Sign the vault's next member list (its first, if it has none) with
+    /// `members` as everyone who has access, under the current key. Upload
+    /// it; once the server accepts it, pass it to [`Vault::update_members`].
+    pub fn sign_member_list(
+        &self,
+        author: &AccountKeys,
+        members: Vec<Member>,
+    ) -> Result<SignedMemberList> {
+        SignedMemberList::sign(&self.key, self.members.as_ref(), author, members)
+    }
+
+    /// Take the member lists the server returned.
+    ///
+    /// `lists` are the lists newer than [`Vault::member_list_version`] (or
+    /// every list, from the first, when this device has none), oldest first,
+    /// and `server_version` the newest version the server says it holds.
+    ///
+    /// * With a list already: each new one must follow the one before it
+    ///   (see [`SignedMemberList::check_follows`]), the last must be
+    ///   `server_version`, and the server may not go back to an older
+    ///   version or none.
+    /// * Without one: the whole chain must check out, one of the lists must
+    ///   be signed by one of `anchors` (this account, the member who shared
+    ///   the vault with it, or contacts whose safety number was compared),
+    ///   and the newest list made under this device's key must prove that
+    ///   key. Otherwise the server could have made the history up.
+    ///
+    /// Lists made under this device's key epoch are checked against the key
+    /// (a list under a newer key is checked when that key is taken, in
+    /// [`Vault::rekey`]). Returns whether anything changed.
+    pub fn update_members(
+        &mut self,
+        lists: &[SignedMemberList],
+        server_version: u64,
+        anchors: &[PublicKeys],
+    ) -> Result<bool> {
+        let have = self.member_list_version();
+        if server_version < have {
+            return Err(Error::Rollback("server went back to an older member list"));
+        }
+        let new: Vec<&SignedMemberList> = lists.iter().filter(|l| l.body.version > have).collect();
+        if server_version == have {
+            return if new.is_empty() {
+                Ok(false)
+            } else {
+                Err(Error::Rollback("member list newer than the server says"))
+            };
+        }
+        if new.last().map(|l| l.body.version) != Some(server_version) {
+            return Err(Error::Rollback("server withheld a member list"));
+        }
+        match &self.members {
+            Some(cur) => {
+                let mut prev = cur;
+                for l in &new {
+                    l.check_follows(prev)?;
+                    prev = l;
+                }
+            }
+            None => {
+                let chain: Vec<SignedMemberList> = new.iter().map(|l| (*l).clone()).collect();
+                check_chain(&chain)?;
+                if !chain.iter().any(|l| anchors.contains(&l.body.signer)) {
+                    return Err(Error::BadSignature);
+                }
+            }
+        }
+        for l in &new {
+            if l.body.vault_id != self.key.id() {
+                return Err(Error::Malformed("member list for another vault"));
+            }
+        }
+        let last = *new.last().expect("checked above");
+        if last.body.epoch < self.key.epoch() {
+            return Err(Error::Rollback("member list is older than the vault key"));
+        }
+        for l in new.iter().filter(|l| l.body.epoch == self.key.epoch()) {
+            l.check_key_proof(&self.key)?;
+        }
+        self.members = Some(last.clone());
+        Ok(true)
     }
 }
 
@@ -793,6 +933,271 @@ mod tests {
         let older = b.key().clone();
         assert!(b.rekey(older, &m, &trusted).is_err());
         assert!(b.rekey(VaultKey::generate().next(), &m, &trusted).is_err());
+    }
+
+    mod member_lists {
+        use super::*;
+        use crate::members::{Member, MemberRole};
+
+        fn mem(k: &AccountKeys, role: MemberRole) -> Member {
+            Member {
+                keys: k.public(),
+                role,
+            }
+        }
+
+        /// Owner with a writer `w`; both devices have taken the lists.
+        struct Fam {
+            owner: AccountKeys,
+            w: AccountKeys,
+            o_dev: Vault,
+            w_dev: Vault,
+            lists: Vec<SignedMemberList>,
+        }
+
+        fn fam() -> Fam {
+            let owner = AccountKeys::generate();
+            let w = AccountKeys::generate();
+            let vk = VaultKey::generate();
+            let mut o_dev = Vault::new(vk.clone());
+            let mut w_dev = Vault::new(vk);
+            let l1 = o_dev
+                .sign_member_list(&owner, vec![mem(&owner, MemberRole::Owner)])
+                .unwrap();
+            o_dev
+                .update_members(std::slice::from_ref(&l1), 1, &[owner.public()])
+                .unwrap();
+            let l2 = o_dev
+                .sign_member_list(
+                    &owner,
+                    vec![mem(&owner, MemberRole::Owner), mem(&w, MemberRole::Writer)],
+                )
+                .unwrap();
+            o_dev
+                .update_members(std::slice::from_ref(&l2), 2, &[owner.public()])
+                .unwrap();
+            // The writer was granted the key by the owner, who signed l2.
+            w_dev
+                .update_members(&[l1.clone(), l2.clone()], 2, &[owner.public()])
+                .unwrap();
+            Fam {
+                owner,
+                w,
+                o_dev,
+                w_dev,
+                lists: vec![l1, l2],
+            }
+        }
+
+        #[test]
+        fn only_listed_writers_sign_manifests() {
+            let mut f = fam();
+            let mut c = Clock::new(3);
+            let rec = f
+                .w_dev
+                .save(Item::note("from w", "x", c.tick(10)).unwrap())
+                .unwrap();
+            let m = f.w_dev.sign_manifest(&f.w);
+            // Caller-supplied writers no longer matter once there is a list:
+            // w is a listed writer.
+            f.o_dev.sync_verified(&m, &[rec], &[], u64::MAX).unwrap();
+            assert_eq!(f.o_dev.items().count(), 1);
+            let outsider = AccountKeys::generate();
+            let forged = Vault::new(f.o_dev.key().clone()).sign_manifest(&outsider);
+            assert_eq!(
+                f.o_dev
+                    .sync_verified(&forged, &[], &[outsider.public()], u64::MAX)
+                    .unwrap_err(),
+                Error::BadSignature
+            );
+        }
+
+        #[test]
+        fn removed_member_with_the_server_cannot_get_back_in() {
+            let mut f = fam();
+            let r = AccountKeys::generate();
+            // Owner adds r as a manager, then removes them.
+            let l3 = f
+                .o_dev
+                .sign_member_list(
+                    &f.owner,
+                    vec![
+                        mem(&f.owner, MemberRole::Owner),
+                        mem(&f.w, MemberRole::Writer),
+                        mem(&r, MemberRole::Manager),
+                    ],
+                )
+                .unwrap();
+            f.o_dev
+                .update_members(std::slice::from_ref(&l3), 3, &[])
+                .unwrap();
+            f.w_dev
+                .update_members(std::slice::from_ref(&l3), 3, &[])
+                .unwrap();
+            let l4 = f
+                .o_dev
+                .sign_member_list(
+                    &f.owner,
+                    vec![
+                        mem(&f.owner, MemberRole::Owner),
+                        mem(&f.w, MemberRole::Writer),
+                    ],
+                )
+                .unwrap();
+            f.w_dev
+                .update_members(std::slice::from_ref(&l4), 4, &[])
+                .unwrap();
+            // r, still a "verified contact" of w, signs a manifest with the
+            // key they kept: refused, because the list no longer names them.
+            let theirs = Vault::new(f.w_dev.key().clone()).sign_manifest(&r);
+            assert_eq!(
+                f.w_dev
+                    .sync_verified(&theirs, &[], &[r.public()], u64::MAX)
+                    .unwrap_err(),
+                Error::BadSignature
+            );
+            // r forks the history from before their removal (they were a
+            // manager in l3): devices that saw l4 refuse it.
+            let mut fork_dev = Vault::new(f.w_dev.key().clone());
+            fork_dev.members = Some(l3.clone());
+            let fork = fork_dev
+                .sign_member_list(
+                    &r,
+                    vec![
+                        mem(&f.owner, MemberRole::Owner),
+                        mem(&f.w, MemberRole::Writer),
+                        mem(&r, MemberRole::Manager),
+                    ],
+                )
+                .unwrap();
+            assert!(
+                !f.w_dev
+                    .update_members(std::slice::from_ref(&fork), 4, &[])
+                    .unwrap()
+            );
+            assert_eq!(f.w_dev.member_list(), Some(&l4));
+            assert!(f.w_dev.update_members(&[fork], 5, &[]).is_err());
+            // r makes a new key and grants it to w as "manager": refused,
+            // r is not an owner or manager in w's list.
+            assert_eq!(
+                f.w_dev.check_rotation_granter(&r.public()).unwrap_err(),
+                Error::BadSignature
+            );
+            assert!(f.w_dev.check_rotation_granter(&f.owner.public()).is_ok());
+            // The server cannot roll the list back, or drop it.
+            assert!(matches!(
+                f.w_dev.update_members(&[], 3, &[]),
+                Err(Error::Rollback(_))
+            ));
+            assert!(matches!(
+                f.w_dev.update_members(&[], 0, &[]),
+                Err(Error::Rollback(_))
+            ));
+            // Nor claim a newer list without sending it.
+            assert!(matches!(
+                f.w_dev.update_members(&[], 6, &[]),
+                Err(Error::Rollback(_))
+            ));
+        }
+
+        #[test]
+        fn a_made_up_history_is_refused_on_first_sight() {
+            let f = fam();
+            // The server invents an owner and a chain listing the writer.
+            let fake = AccountKeys::generate();
+            let mut fake_dev = Vault::new(f.w_dev.key().clone());
+            let l1 = fake_dev
+                .sign_member_list(&fake, vec![mem(&fake, MemberRole::Owner)])
+                .unwrap();
+            fake_dev.members = Some(l1.clone());
+            let l2 = fake_dev
+                .sign_member_list(
+                    &fake,
+                    vec![mem(&fake, MemberRole::Owner), mem(&f.w, MemberRole::Writer)],
+                )
+                .unwrap();
+            // A device of w that has no list yet trusts only w and the owner.
+            let mut fresh = Vault::new(f.w_dev.key().clone());
+            assert_eq!(
+                fresh
+                    .update_members(
+                        &[l1.clone(), l2.clone()],
+                        2,
+                        &[f.w.public(), f.owner.public()]
+                    )
+                    .unwrap_err(),
+                Error::BadSignature
+            );
+            // Without the vault key, the proof gives it away too.
+            let mut other = Vault::new(VaultKey::generate());
+            other.key.id = f.w_dev.key().id();
+            assert!(
+                other
+                    .update_members(&[l1, l2], 2, &[fake.public()])
+                    .is_err()
+            );
+            // The real history is taken.
+            fresh
+                .update_members(&f.lists, 2, &[f.owner.public()])
+                .unwrap();
+            assert_eq!(fresh.member_list_version(), 2);
+            // A partial chain is not.
+            let mut fresh2 = Vault::new(f.w_dev.key().clone());
+            assert!(
+                fresh2
+                    .update_members(&f.lists[1..], 2, &[f.owner.public()])
+                    .is_err()
+            );
+        }
+
+        #[test]
+        fn rotation_carries_a_list_under_the_new_key() {
+            let mut f = fam();
+            f.o_dev
+                .save(Item::note("a", "x", Clock::new(1).tick(5)).unwrap())
+                .unwrap();
+            let _recs = f.o_dev.rotate().unwrap();
+            let m = f.o_dev.sign_manifest(&f.owner);
+            let l3 = f
+                .o_dev
+                .sign_member_list(&f.owner, f.lists[1].body.members.clone())
+                .unwrap();
+            assert_eq!(l3.body.epoch, 1);
+            f.o_dev
+                .update_members(std::slice::from_ref(&l3), 3, &[])
+                .unwrap();
+            let next = f.o_dev.key().clone();
+            // The writer takes the list first, then the key with it.
+            assert!(f.w_dev.rekey(next.clone(), &m, &[]).is_err());
+            f.w_dev
+                .update_members(std::slice::from_ref(&l3), 3, &[])
+                .unwrap();
+            f.w_dev.check_rotation_granter(&f.owner.public()).unwrap();
+            f.w_dev.rekey(next.clone(), &m, &[]).unwrap();
+            assert_eq!(f.w_dev.key().epoch(), 1);
+            // The list survives the cache.
+            let back = Vault::from_cache(next, &f.w_dev.export_cache()).unwrap();
+            assert_eq!(back.member_list_version(), 3);
+        }
+
+        #[test]
+        fn rotation_list_must_prove_the_new_key() {
+            let mut f = fam();
+            f.o_dev.rotate().unwrap();
+            let m = f.o_dev.sign_manifest(&f.owner);
+            // A list for epoch 1 made with some other key.
+            let mut liar = Vault::new(f.o_dev.key().clone());
+            liar.key.key = keys::new_symmetric_key();
+            liar.members = Some(f.lists[1].clone());
+            let l3 = liar
+                .sign_member_list(&f.owner, f.lists[1].body.members.clone())
+                .unwrap();
+            f.w_dev.update_members(&[l3], 3, &[]).unwrap();
+            assert_eq!(
+                f.w_dev.rekey(f.o_dev.key().clone(), &m, &[]).unwrap_err(),
+                Error::BadSignature
+            );
+        }
     }
 
     #[test]

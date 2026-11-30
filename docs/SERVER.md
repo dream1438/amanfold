@@ -16,6 +16,7 @@ built on the same security core as the apps and sees **ciphertext only**.
 | `vaults` | owner, key epoch, latest signed manifest, size | Item ids and record digests only. |
 | `records` | one encrypted, size-padded record per item | No. |
 | `members`, `grants` | who belongs to which vault with which role; each member's vault key sealed to their public key and signed by the granter | No: grants open only with the member's private key. |
+| `member_lists` | every signed member list of each shared vault: members' public keys and roles, key epoch, version, signature | Public keys and roles (the same as `members`). Signed by an owner or manager; the server cannot make or change one. |
 | `invites` | email invited, role, inviter | Email and role. Deleted when accepted, declined, expired (hourly purge), or when the inviter leaves the vault. |
 | `waitlist` | website beta sign-ups: email, language, plan of interest, confirmed or not, SHA-256 of the emailed link token, time | Yes (it is a mailing list). No IP address or browser details. Unconfirmed entries are deleted 7 days after the first request (hourly purge); leaving deletes the row. |
 | `waitlist_mail` | SHA-256 of each address the waitlist has mailed, how many confirmation emails it got, whether it left | No (hash only). Kept one year, so the form cannot be used to mail someone repeatedly or after they left. |
@@ -33,7 +34,7 @@ lives in `crates/amanfold-server/src/store.rs`:
   foreign key before committing), and refuses a file written by a newer
   server. Upgrades are append-only: never edit a released one. Version 3
   makes account public keys unique, so no account can copy another's keys
-  (and its safety number).
+  (and its safety number). Version 4 adds `member_lists`.
 * **Strict.** Every table is `STRICT`, ids must be 16-byte UUIDs, hashes
   32 bytes, roles, flags, languages and plans one of their allowed values,
   emails stored normalised. A handler bug fails the write instead of storing
@@ -76,6 +77,12 @@ corrupting a shared vault:
 * **Rotation** after removing a member replaces every record, the manifest
   and the grants in one transaction, and must give a new grant to exactly
   the remaining members with access.
+* **Member lists** (see *Signed member lists* below): a new list must follow
+  the newest one by the rules the apps check (signed by an owner or manager
+  of the previous list, next version, linked by digest), and name exactly
+  the members with access once the change is made, with their roles. Once a
+  vault has lists, giving someone the key, changing an active member's role
+  and rotating each need the next list in the same request.
 * **Limits**: 2 MiB per request except commits and rotations (64 MiB);
   40 MiB of records per vault (a rotation re-uploads the whole vault in one
   request, base64 in JSON, so the vault must fit in 64 MiB with room to
@@ -147,18 +154,21 @@ Needs the emailed code **and** the recovery kit (24 words + Secret Key).
 
 | Call | |
 | --- | --- |
-| `POST /v1/vaults {grant}` | Create a vault with the owner's own grant from `account.createVault()`. |
+| `POST /v1/vaults {grant, member_list?}` | Create a vault with the owner's own grant from `account.createVault()`. For a shared vault, also its first member list (`account.signMemberList(vault, [{me, owner}])`). |
 | `GET /v1/vaults` | Vaults the caller belongs to, with role, epoch, seq, `needs_rotation`. |
-| `GET /v1/vaults/{id}` | Same for one vault, plus the caller's grants for every epoch (oldest first). |
-| `GET /v1/vaults/{id}/sync?since=N` | `{epoch, seq, manifest, records}`: the signed manifest and records written after manifest `N`. |
+| `GET /v1/vaults/{id}` | Same for one vault, plus the caller's grants for every epoch (oldest first) and `member_list_version`. |
+| `GET /v1/vaults/{id}/sync?since=N&members_since=V&paged=true` | One page: `{epoch, seq, manifest, records, more, next, member_list_version}`, plus `member_lists` (lists newer than `V`, oldest first) on the first page. While `more`, ask again with `&after=<next>&at=<seq>`; `409` if the vault changed in between (start over). Without `paged`, everything in one answer (older apps). |
 | `POST /v1/vaults/{id}/commit {manifest, records}` | Upload changes. `409 {seq}` if another device wrote first. |
-| `POST /v1/vaults/{id}/rotate {manifest, records, grants}` | New vault key after removing a member. |
+| `POST /v1/vaults/{id}/rotate {manifest, records, grants, member_list?}` | New vault key after removing a member. `member_list` (signed after `rotateKey`, naming the remaining members) is required once the vault has lists. |
+| `POST /v1/vaults/{id}/member-lists {member_list}` | Owner or manager: publish the next list, naming exactly the members with access now. Used for a vault's first list (owner, for vaults made before lists) and right after removing someone. |
 | `DELETE /v1/vaults/{id}` | Owner only. |
 
 A device's sync loop:
 
 ```text
-r = GET /sync?since=<seq from last sync, or 0>
+r = GET /sync?since=<seq from last sync, or 0>&members_since=<vault.memberListVersion()>&paged=true
+    (then every further page while r.more, collecting the records)
+vault.updateMembers(r.member_lists, r.member_list_version, anchors)
 if r.manifest: uploads = vault.sync(r.manifest, r.records, trustedWriters)
 records = uploads + local edits since
 m = vault.signManifest(account)
@@ -168,7 +178,33 @@ POST /commit {manifest: m, records}
 ```
 
 If `r.epoch` is newer than `vault.epoch()`, fetch `GET /v1/vaults/{id}` and
-call `account.acceptRotation(vault, newestGrant, granterKeys)` first.
+call `account.acceptRotation(vault, newestGrant, granterKeys, r.manifest,
+trustedWriters)` first (after `updateMembers`).
+
+`anchors` are the keys the device already trusts: its own, the granter of
+its grant, and contacts whose safety number was compared. `trustedWriters`
+is the same list; once a vault has a member list the core ignores it and
+uses the list's owner, managers and writers instead.
+
+### Signed member lists
+
+A shared vault's members and roles are in a chain of signed lists
+(`amanfold_core::members`, SECURITY.md O11). Apps keep the newest list they
+accepted; the server cannot roll it back, drop it, or invent one. When the
+members change, the owner's or manager's app signs the next list with
+`account.signMemberList(vault, members)`, naming everyone with access
+afterwards (the active rows of `GET /members`, plus or minus the change),
+sends it with the change, and on success calls
+`vault.updateMembers([list], version + 1, [])`:
+
+| Change | Where the list goes |
+| --- | --- |
+| New shared vault | `POST /v1/vaults` (`member_list`), owner only. |
+| Vault made before lists | `POST /member-lists`, by the owner's app on its next sync. |
+| Grant to a new member | `PUT /members/{account}/grant` (`member_list`). |
+| Role change of an active member | `PUT /members/{account}/role` (`member_list`). |
+| Member removed or left | `POST /member-lists` right after, then the rotation. |
+| Rotation | `POST /rotate` (`member_list`, signed after `rotateKey`). |
 
 ### Sharing
 
@@ -181,7 +217,8 @@ call `account.acceptRotation(vault, newestGrant, granterKeys)` first.
 3. Manager: `GET /v1/vaults/{id}/members` → each member's public keys and
    role. After comparing safety numbers,
    `PUT /v1/vaults/{id}/members/{account}/grant {grant}` with
-   `account.grantVault(vault, theirKeys)`. The member is now active.
+   `account.grantVault(vault, theirKeys)`, and the vault's next member list
+   adding them. The member is now active.
 4. Member: `GET /v1/vaults/{id}`, `account.openVault(grant, granterKeys, null)`,
    then sync with the verified writers' keys as `trustedWriters`.
 
@@ -299,6 +336,7 @@ Run it with
   enforced; every account can share.
 * **No ownership transfer.** Deleting an account deletes the vaults it owns,
   including shared family vaults.
-* **Sync is not paginated**; a vault is sent whole on first sync, and every
-  sync returns the full signed manifest, even when nothing changed.
+* **Every sync returns the full signed manifest**, even when nothing
+  changed. Records come in pages of 500 or about 2 MiB; apps older than
+  paging still get them in one answer.
 * **No push notifications**; devices poll `GET /v1/vaults`.
