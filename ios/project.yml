@@ -44,6 +44,8 @@ targets:
         CFBundleLocalizations: [en, ar]
         CFBundleAllowMixedLocalizations: true
         ITSAppUsesNonExemptEncryption: false
+        # Brand typefaces (brand/tools/app_fonts.py), SIL OFL: see Fonts/OFL.txt.
+        UIAppFonts: [AmanfoldSans-Regular.ttf, AmanfoldSans-SemiBold.ttf, AmanfoldDisplay-SemiBold.ttf, AmanfoldMono-Regular.ttf]
         LSRequiresIPhoneOS: true
         UILaunchScreen:
           UIColorName: AccentColor
@@ -63,6 +65,8 @@ targets:
     platform: iOS
     sources:
       - path: AutoFill
+      - path: App/Fonts
+        buildPhase: resources
     dependencies:
       - package: AmanfoldKit
         product: AmanfoldKit
@@ -78,6 +82,7 @@ targets:
       properties:
         CFBundleDisplayName: Amanfold
         CFBundleLocalizations: [en, ar]
+        UIAppFonts: [AmanfoldSans-Regular.ttf, AmanfoldSans-SemiBold.ttf, AmanfoldDisplay-SemiBold.ttf, AmanfoldMono-Regular.ttf]
         NSFaceIDUsageDescription: Unlock Amanfold with Face ID instead of typing your master password.
         AmanfoldKeychainGroup: $(AppIdentifierPrefix)com.amanfold.shared
         AmanfoldServer: https://api.amanfold.com

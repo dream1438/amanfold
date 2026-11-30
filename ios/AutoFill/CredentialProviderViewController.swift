@@ -90,7 +90,7 @@ struct LoginPicker: View {
         List {
             if let site {
                 Section {
-                    LTR(site.displayHost).font(.headline)
+                    LTR(site.displayHost).font(.af(.headline, semibold: true))
                     if site.displayHost != site.host { Banner(L("punycode", site.host), danger: true) }
                     if !site.secure { Banner(L("insecure"), danger: true) }
                     ForEach(lookalikes, id: \.self) { Banner(L("lookalike", $0), danger: true) }

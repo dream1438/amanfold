@@ -109,6 +109,8 @@ for (const target of ["chrome", "firefox", "safari"]) {
   cpSync(path.join(here, "src/popup/popup.html"), path.join(out, "popup.html"));
   cpSync(path.join(here, "src/popup/popup.css"), path.join(out, "popup.css"));
   cpSync(path.join(here, "static"), out, { recursive: true });
+  // Brand typefaces (SIL OFL), shared with the website so there is one copy.
+  cpSync(path.join(here, "../website/fonts"), path.join(out, "fonts"), { recursive: true });
   cpSync(path.join(here, "pkg/amanfold_wasm_bg.wasm"), path.join(out, "core.wasm"));
   cpSync(path.join(here, "../LICENSE"), path.join(out, "LICENSE"));
   writeFileSync(path.join(out, "manifest.json"), JSON.stringify(manifest(target), null, 2) + "\n");

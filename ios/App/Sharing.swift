@@ -28,7 +28,7 @@ struct SafetyNumber: View {
     let value: String
     var body: some View {
         LTR(value)
-            .font(.title3.monospacedDigit())
+            .font(.af(.title3).monospacedDigit())
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Brand.infoBg, in: RoundedRectangle(cornerRadius: 10))
@@ -96,8 +96,8 @@ struct SharingScreen: View {
                     Section(L("invitations")) {
                         ForEach(v.invites) { inv in
                             VStack(alignment: .leading, spacing: 8) {
-                                Text(L("invite_from", inv.fromEmail)).font(.headline)
-                                Text(L("invite_role", inv.role.label)).font(.subheadline)
+                                Text(L("invite_from", inv.fromEmail)).font(.af(.headline, semibold: true))
+                                Text(L("invite_role", inv.role.label)).font(.af(.subheadline))
                                 HStack {
                                     Button(L("compare_and_accept")) { accept(inv) }.buttonStyle(.borderedProminent)
                                     Button(L("decline")) { declining = inv }.buttonStyle(.borderless)
@@ -123,8 +123,8 @@ struct SharingScreen: View {
                     ForEach(v.vaults) { sv in
                         NavigationLink(value: SharedVaultRoute(id: sv.id)) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Label(vaultName(sv.name), systemImage: sv.kind.symbol).font(.headline)
-                                Text(L("vault_summary", sv.role.label, sv.items)).font(.footnote).foregroundStyle(Brand.muted)
+                                Label(vaultName(sv.name), systemImage: sv.kind.symbol).font(.af(.headline, semibold: true))
+                                Text(L("vault_summary", sv.role.label, sv.items)).font(.af(.footnote)).foregroundStyle(Brand.muted)
                                 if sv.needsVerification { Banner(L("needs_verification"), danger: true) }
                             }
                         }
@@ -273,7 +273,7 @@ struct MembersScreen: View {
                                 HStack {
                                     VStack(alignment: .leading) {
                                         Text(verbatim: inv.email).lineLimit(1)
-                                        Text(inv.role.label).font(.footnote).foregroundStyle(Brand.muted)
+                                        Text(inv.role.label).font(.af(.footnote)).foregroundStyle(Brand.muted)
                                     }
                                     Spacer()
                                     Button(L("cancel_invite")) { act { try await session.cancelInvite(inv.inviteId) } }
@@ -327,19 +327,19 @@ struct MembersScreen: View {
     private func memberRow(_ m: MemberView, manage: Bool) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: m.me ? L("member_you", m.email) : m.email).font(.headline).lineLimit(1)
-                Text(m.role.label).font(.footnote).foregroundStyle(Brand.muted)
-                if !m.me && !m.active && manage { Text(L("pending_hint")).font(.footnote) }
+                Text(verbatim: m.me ? L("member_you", m.email) : m.email).font(.af(.headline, semibold: true)).lineLimit(1)
+                Text(m.role.label).font(.af(.footnote)).foregroundStyle(Brand.muted)
+                if !m.me && !m.active && manage { Text(L("pending_hint")).font(.af(.footnote)) }
             }
             Spacer()
             if m.me {
                 EmptyView()
             } else if !m.active {
-                Text(L("member_pending")).font(.caption.weight(.semibold)).foregroundStyle(Brand.danger)
+                Text(L("member_pending")).font(.af(.caption, semibold: true)).foregroundStyle(Brand.danger)
             } else if m.verified {
                 Image(systemName: "checkmark.seal.fill").foregroundStyle(Brand.primary).accessibilityLabel(L("member_verified"))
             } else {
-                Text(L("member_unverified")).font(.caption.weight(.semibold)).foregroundStyle(Brand.danger)
+                Text(L("member_unverified")).font(.af(.caption, semibold: true)).foregroundStyle(Brand.danger)
             }
         }
     }
@@ -396,7 +396,7 @@ struct MemberSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text(m.role.label + " · " + m.role.hint).font(.footnote)
+                    Text(m.role.label + " · " + m.role.hint).font(.af(.footnote))
                 }
                 Section(L("safety_number")) {
                     SafetyNumber(value: m.fingerprint)

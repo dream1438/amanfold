@@ -60,9 +60,9 @@ public struct ItemRow: View {
                 .frame(width: 36, height: 36)
                 .background(Brand.infoBg, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.titleText).font(.headline).lineLimit(1)
+                Text(item.titleText).font(.af(.headline, semibold: true)).lineLimit(1)
                 if !item.subtitle.isEmpty {
-                    Text(item.subtitle).font(.footnote).foregroundStyle(Brand.muted).lineLimit(1)
+                    Text(item.subtitle).font(.af(.footnote)).foregroundStyle(Brand.muted).lineLimit(1)
                 }
             }
             if let vault, vault.shared {
@@ -87,7 +87,7 @@ public struct VaultChip: View {
     public init(_ vault: VaultTag) { self.vault = vault }
     public var body: some View {
         Label(vaultName(vault.name), systemImage: vault.kind.symbol)
-            .font(.caption2.weight(.medium))
+            .font(.af(.caption2, semibold: true))
             .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
@@ -145,7 +145,7 @@ public struct UnlockView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Logo()
-                Text(L("locked")).font(.title2.weight(.semibold))
+                Text(L("locked")).font(.afDisplay(.title2))
                 if let email = session.accountInfo?.email {
                     Text(verbatim: email).foregroundStyle(Brand.muted)
                 }

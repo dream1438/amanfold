@@ -46,3 +46,7 @@ Change colours in `tools/palette.py` and the symbol's geometry in `tools/mark.py
 - A trademark similarity search and registration of the name and symbol (classes 9 and 42). A keyhole inside a letter is not a new idea, so this needs checking before launch.
 - Before the Arabic logo is put into use, it should be reviewed by a native Arabic type designer.
 - The logo has not been tested with real users.
+
+## App fonts
+
+`tools/app_fonts.py` turns the website's WOFF2 subsets into one TTF per weight holding both Latin and Arabic, for Android (`android/app/src/main/res/font/`) and iOS (`ios/App/Fonts/`). The OFL forbids a modified font from keeping a Reserved Font Name, so they are named Amanfold Sans (IBM Plex Sans + Plex Sans Arabic), Amanfold Display (Readex Pro at 600) and Amanfold Mono (Plex Mono). Re-run it after changing `website/fonts/` (`pip install fonttools brotli`).

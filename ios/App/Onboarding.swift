@@ -10,7 +10,7 @@ struct OnboardingView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Logo()
-                    Text(L("tagline")).font(.title3)
+                    Text(L("tagline")).font(.af(.title3))
                     Banner(L("beta_note"))
                     NavigationLink {
                         CreateAccountView(onCreated: onCreated)
@@ -44,7 +44,7 @@ struct ServerRow: View {
         } else {
             HStack {
                 Text(L("server")).foregroundStyle(Brand.muted)
-                LTR(server).font(.footnote).foregroundStyle(Brand.muted)
+                LTR(server).font(.af(.footnote)).foregroundStyle(Brand.muted)
                 Spacer()
                 Button(L("edit")) { editing = true }.buttonStyle(.borderless)
             }
@@ -85,7 +85,7 @@ struct CreateAccountView: View {
             if let needsCode {
                 Section {
                     if needsCode {
-                        Text(L("code_sent", email)).font(.footnote)
+                        Text(L("code_sent", email)).font(.af(.footnote))
                         TextField(L("email_code"), text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
                     }
                     SecretField(L("master_password"), text: $password)
@@ -98,7 +98,7 @@ struct CreateAccountView: View {
                 }
             }
             if let error { Section { Banner(error, danger: true) } }
-            if busy, needsCode != nil { Text(L("creating_keys")).font(.footnote) }
+            if busy, needsCode != nil { Text(L("creating_keys")).font(.af(.footnote)) }
             Section {
                 Button(busy ? L("working") : (needsCode == nil ? L("continue_") : L("create_account")), action: next)
                     .disabled(busy || !email.contains("@") || (needsCode != nil && (!understood || password.isEmpty)))
@@ -198,7 +198,7 @@ struct RecoverView: View {
 
     var body: some View {
         Form {
-            Section { Text(L("recover_intro")).font(.callout) }
+            Section { Text(L("recover_intro")).font(.af(.callout)) }
             Section {
                 ServerRow(server: $server)
                 EmailField(email: $email)
@@ -206,7 +206,7 @@ struct RecoverView: View {
             if let needsCode {
                 Section {
                     if needsCode {
-                        Text(L("code_sent", email)).font(.footnote)
+                        Text(L("code_sent", email)).font(.af(.footnote))
                         TextField(L("email_code"), text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
                     }
                     TextField(L("recovery_words"), text: $words, axis: .vertical)
@@ -262,7 +262,7 @@ struct RecoveryKitView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section { Text(L("kit_intro")).font(.callout) }
+                Section { Text(L("kit_intro")).font(.af(.callout)) }
                 Section(L("email")) { LTR(kit.email) }
                 Section(L("secret_key")) { LTR(kit.secretKey, secret: true) }
                 Section(L("recovery_words")) { LTR(numbered(kit.recoveryWords), secret: true) }

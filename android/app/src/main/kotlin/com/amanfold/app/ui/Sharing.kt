@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role as A11yRole
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -98,7 +97,7 @@ fun SafetyNumber(value: String) {
             Text(
                 value,
                 Modifier.padding(14.dp),
-                style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace),
+                style = MaterialTheme.typography.titleMedium.copy(fontFamily = AmanfoldMono),
             )
         }
     }
