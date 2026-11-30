@@ -21,6 +21,12 @@ public enum Shared {
         Bundle.main.object(forInfoDictionaryKey: "AmanfoldServer") as? String ?? "https://api.amanfold.com"
     }
 
+    /// OPAQUE public keys this build trusts for each server (live server keys
+    /// made 2026-11-30). A server presenting another key is refused.
+    public static let pinnedServerKeys: [String: String] = [
+        "https://api.amanfold.com": "HrQD0uUFBMx2bVSXXHIRQLiUVBrzwXObKbJok-hwgH8",
+    ]
+
     public static var allowLocalHttp: Bool {
         #if DEBUG
         return true
@@ -51,7 +57,7 @@ public enum Shared {
             // No Keychain (should not happen on a phone): keep nothing on disk.
             store = MemoryStore()
         }
-        let s = AmanfoldSession(store: store, config: ClientConfig(deviceName: device, allowLocalHttp: allowLocalHttp))
+        let s = AmanfoldSession(store: store, config: ClientConfig(deviceName: device, pinnedServerKeys: pinnedServerKeys, allowLocalHttp: allowLocalHttp))
         if !Keychain.hasDeviceKey(group: keychainGroup) { s.disableQuickUnlock() }
         return s
     }
