@@ -15,7 +15,9 @@ User-agent: Diffbot
 User-agent: omgili
 Disallow: /
 
+# The waitlist pages carry noindex; crawlers must be allowed to fetch them
+# to see it, so nothing else is disallowed.
 User-agent: *
-Disallow: /beta/
-Disallow: /ar/beta/
+Allow: /
+
 Sitemap: https://amanfold.com/sitemap.xml

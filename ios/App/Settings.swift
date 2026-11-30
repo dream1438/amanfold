@@ -27,7 +27,7 @@ struct SettingsView: View {
                             .foregroundStyle(autofillOn == true ? Brand.primary : Brand.amber)
                     }
                     if autofillOn != true {
-                        Text(L("ios_autofill_steps")).font(.footnote)
+                        Text(L("ios_autofill_steps")).font(.af(.footnote))
                         Button(L("ios_open_settings")) { ASSettingsHelper.openCredentialProviderAppSettings { _ in } }
                     }
                 }
@@ -43,7 +43,7 @@ struct SettingsView: View {
                     }
                 }
                 Section(L("language")) {
-                    Text(L("ios_language_hint")).font(.footnote)
+                    Text(L("ios_language_hint")).font(.af(.footnote))
                     Button(L("ios_open_settings")) {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     }
@@ -51,9 +51,9 @@ struct SettingsView: View {
                 Section(L("account")) {
                     if let info = session.accountInfo {
                         LTR(info.email)
-                        LTR(info.server).font(.footnote).foregroundStyle(Brand.muted)
+                        LTR(info.server).font(.af(.footnote)).foregroundStyle(Brand.muted)
                     }
-                    Text(lastSync).font(.footnote).foregroundStyle(Brand.muted)
+                    Text(lastSync).font(.af(.footnote)).foregroundStyle(Brand.muted)
                     Button(syncing ? L("working") : L("sync_now")) {
                         syncing = true
                         Task {
@@ -72,11 +72,11 @@ struct SettingsView: View {
                     HStack {
                         Text(L("version", "\(appVersion) · core \(coreVersion())"))
                         Spacer()
-                        Text(L("beta")).font(.caption.weight(.semibold))
+                        Text(L("beta")).font(.af(.caption, semibold: true))
                             .padding(.horizontal, 8).padding(.vertical, 2)
                             .background(Brand.amber.opacity(0.3), in: Capsule())
                     }
-                    .font(.footnote).foregroundStyle(Brand.muted)
+                    .font(.af(.footnote)).foregroundStyle(Brand.muted)
                 }
             }
             .navigationTitle(L("settings"))
@@ -141,7 +141,7 @@ struct GeneratorView: View {
     var body: some View {
         Form {
             Section {
-                LTR(value, secret: true).font(.title3.monospaced())
+                LTR(value, secret: true).font(.afMono(.title3))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
                 HStack {
@@ -154,7 +154,7 @@ struct GeneratorView: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                if copied { Text(L("copied")).font(.footnote).foregroundStyle(Brand.muted) }
+                if copied { Text(L("copied")).font(.af(.footnote)).foregroundStyle(Brand.muted) }
             }
             Section {
                 Toggle(L("passphrase"), isOn: $passphrase)

@@ -8,11 +8,13 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.amanfold.app.R
 
-// Brand palette (brand/tokens/tokens.json). Amber is the one highlight per
+// Brand palette (brand/tokens/tokens.json; dark values match its dark theme). Amber is the one highlight per
 // screen; nothing else uses it.
 object Brand {
     val Green = Color(0xFF0B6E4F)
@@ -29,8 +31,8 @@ object Brand {
     val Muted = Color(0xFF55655F)
     val Border = Color(0xFFDDE3DE)
     val Night = Color(0xFF081410)
-    val NightSurface = Color(0xFF0C1F1A)
-    val NightBorder = Color(0xFF1F302A)
+    val NightSurface = Color(0xFF0F231D)
+    val NightBorder = Color(0xFF1E3A31)
 }
 
 private val light = lightColorScheme(
@@ -70,13 +72,13 @@ private val dark = darkColorScheme(
     tertiary = Color(0xFFF7C768),
     onTertiary = Brand.Ink,
     background = Brand.Night,
-    onBackground = Color(0xFFEAEEEA),
+    onBackground = Color(0xFFEAF2EE),
     surface = Brand.NightSurface,
-    onSurface = Color(0xFFEAEEEA),
+    onSurface = Color(0xFFEAF2EE),
     surfaceVariant = Color(0xFF1F302A),
-    onSurfaceVariant = Color(0xFF93A29B),
+    onSurfaceVariant = Color(0xFFA3B5AE),
     surfaceContainer = Brand.NightSurface,
-    surfaceContainerHigh = Color(0xFF13261F),
+    surfaceContainerHigh = Color(0xFF142C25),
     outline = Color(0xFF3A4A44),
     outlineVariant = Brand.NightBorder,
     error = Brand.DangerDark,
@@ -85,18 +87,49 @@ private val dark = darkColorScheme(
     onErrorContainer = Color(0xFFFBD3CE),
 )
 
+// Brand typefaces, built by brand/tools/app_fonts.py (SIL OFL, see
+// assets/licenses/fonts-OFL.txt). Each file holds Latin and Arabic.
+// Only two weights ship, so Medium and Bold map to SemiBold.
+val AmanfoldSans = FontFamily(
+    Font(R.font.amanfold_sans_regular, FontWeight.Normal),
+    Font(R.font.amanfold_sans_semibold, FontWeight.Medium),
+    Font(R.font.amanfold_sans_semibold, FontWeight.SemiBold),
+    Font(R.font.amanfold_sans_semibold, FontWeight.Bold),
+)
+val AmanfoldDisplay = FontFamily(Font(R.font.amanfold_display_semibold, FontWeight.SemiBold))
+val AmanfoldMono = FontFamily(Font(R.font.amanfold_mono_regular, FontWeight.Normal))
+
 /** Passwords, codes and the Secret Key: monospaced, so 0/O and 1/l differ. */
-val SecretText = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 16.sp, letterSpacing = 0.5.sp)
+val SecretText = TextStyle(fontFamily = AmanfoldMono, fontSize = 16.sp, letterSpacing = 0.5.sp)
+
+private fun TextStyle.display() = copy(fontFamily = AmanfoldDisplay, fontWeight = FontWeight.SemiBold)
+private fun TextStyle.sans() = copy(fontFamily = AmanfoldSans)
+
+private val brandTypography = Typography().run {
+    Typography(
+        displayLarge = displayLarge.display(),
+        displayMedium = displayMedium.display(),
+        displaySmall = displaySmall.display(),
+        headlineLarge = headlineLarge.display(),
+        headlineMedium = headlineMedium.display(),
+        headlineSmall = headlineSmall.display(),
+        titleLarge = titleLarge.display(),
+        titleMedium = titleMedium.sans(),
+        titleSmall = titleSmall.sans(),
+        bodyLarge = bodyLarge.sans(),
+        bodyMedium = bodyMedium.sans(),
+        bodySmall = bodySmall.sans(),
+        labelLarge = labelLarge.sans(),
+        labelMedium = labelMedium.sans(),
+        labelSmall = labelSmall.sans(),
+    )
+}
 
 @Composable
 fun AmanfoldTheme(content: @Composable () -> Unit) {
-    val base = Typography()
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) dark else light,
-        typography = base.copy(
-            headlineSmall = base.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
-            titleLarge = base.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-        ),
+        typography = brandTypography,
         content = content,
     )
 }

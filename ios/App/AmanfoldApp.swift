@@ -11,10 +11,23 @@ struct AmanfoldApp: App {
     /// Screen recording, AirPlay mirroring or a remote-support session.
     @State private var captured = UIScreen.main.isCaptured
 
+    init() {
+        // Navigation titles in the brand display face; everything else picks
+        // up Amanfold Sans from the environment font set below.
+        let bar = UINavigationBar.appearance()
+        if let large = BrandFont.ui(BrandFont.display, .largeTitle, size: 34) {
+            bar.largeTitleTextAttributes = [.font: large]
+        }
+        if let title = BrandFont.ui(BrandFont.display, .headline, size: 17) {
+            bar.titleTextAttributes = [.font: title]
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .font(.af(.body))
                 .tint(Brand.primary)
                 // Nothing readable in the app switcher.
                 .overlay {

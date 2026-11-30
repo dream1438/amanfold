@@ -33,3 +33,14 @@ CI rebuilds the site and fails if `site/` is out of date.
 | `/beta/leave/` | `/ar/beta/leave/` | Leave the waitlist |
 
 Every page links to its twin in the other language, with `hreflang` alternates for search engines. The English logo is used in both languages, per the brand rules.
+
+## Search engines and sharing
+
+`build.py` writes all of this; nothing is hand-edited in `site/`.
+
+- Every indexable page has a canonical URL, `hreflang` alternates (en, ar, x-default), Open Graph and Twitter card tags with the 1200×630 `og.png`, and its alt text in the page's language (`og_image_alt` in `i18n.py`).
+- Pages marked `noindex` (404, waitlist confirm and leave) get no canonical or alternates.
+- Structured data is a JSON-LD block in `<head>`: Organization, WebSite, SoftwareApplication with the plan prices, and FAQPage (built from the same questions shown on the page) on the home page; TechArticle and breadcrumbs on Security; WebPage and breadcrumbs on Privacy. A JSON-LD block is data, never executed, so the strict CSP still holds.
+- `sitemap.xml` lists both languages with their alternates. `robots.txt` blocks nothing, so crawlers can read the `noindex` on the waitlist pages.
+- `site.webmanifest`, the 192/512 app icons and the Safari pinned-tab icon come from `brand/app-icon/`.
+- Keep titles under about 60 characters and descriptions under about 160, in both languages.

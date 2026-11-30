@@ -13,10 +13,10 @@ public enum Brand {
     public static let onPrimary = dyn(0xFFFFFF, 0x0C1F1A)
     public static let mint = Color(UIColor(hex: 0x9BE4C4))
     public static let background = dyn(0xF4F6F3, 0x081410)
-    public static let surface = dyn(0xFFFFFF, 0x0C1F1A)
-    public static let text = dyn(0x0C1F1A, 0xEAEEEA)
-    public static let muted = dyn(0x55655F, 0x93A29B)
-    public static let border = dyn(0xDDE3DE, 0x1F302A)
+    public static let surface = dyn(0xFFFFFF, 0x0F231D)
+    public static let text = dyn(0x0C1F1A, 0xEAF2EE)
+    public static let muted = dyn(0x55655F, 0xA3B5AE)
+    public static let border = dyn(0xDDE3DE, 0x1E3A31)
     public static let danger = dyn(0xB3261E, 0xF2877B)
     public static let dangerBg = dyn(0xFBE9E7, 0x4A1410)
     public static let infoBg = dyn(0xEAF7F1, 0x0A3326)
@@ -30,8 +30,59 @@ extension UIColor {
     }
 }
 
+/// Brand typefaces, built by brand/tools/app_fonts.py into App/Fonts and
+/// registered with UIAppFonts in the app and the AutoFill extension: Amanfold Sans (IBM Plex Sans + Plex Sans
+/// Arabic), Amanfold Display (Readex Pro 600) and Amanfold Mono (Plex Mono).
+/// Sizes follow Dynamic Type through `relativeTo:`. If a font is missing
+/// (for example in AmanfoldKit's unit tests) SwiftUI falls back to the system font.
+public enum BrandFont {
+    public static let sans = "AmanfoldSans-Regular"
+    public static let sansSemibold = "AmanfoldSans-SemiBold"
+    public static let display = "AmanfoldDisplay-SemiBold"
+    public static let mono = "AmanfoldMono-Regular"
+
+    /// Apple's default point size for each text style at the standard setting.
+    public static func size(_ style: Font.TextStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: 34
+        case .title: 28
+        case .title2: 22
+        case .title3: 20
+        case .headline, .body: 17
+        case .callout: 16
+        case .subheadline: 15
+        case .footnote: 13
+        case .caption: 12
+        case .caption2: 11
+        @unknown default: 17
+        }
+    }
+
+    /// For UIKit chrome (navigation bars), scaled for Dynamic Type.
+    public static func ui(_ name: String, _ style: UIFont.TextStyle, size: CGFloat) -> UIFont? {
+        UIFont(name: name, size: size).map { UIFontMetrics(forTextStyle: style).scaledFont(for: $0) }
+    }
+}
+
+public extension Font {
+    /// Body and UI text in Amanfold Sans; semibold for labels and headlines.
+    static func af(_ style: Font.TextStyle, semibold: Bool = false) -> Font {
+        .custom(semibold ? BrandFont.sansSemibold : BrandFont.sans, size: BrandFont.size(style), relativeTo: style)
+    }
+
+    /// Headings in Amanfold Display (Readex Pro, weight 600).
+    static func afDisplay(_ style: Font.TextStyle) -> Font {
+        .custom(BrandFont.display, size: BrandFont.size(style), relativeTo: style)
+    }
+
+    /// Secrets and codes in Amanfold Mono.
+    static func afMono(_ style: Font.TextStyle) -> Font {
+        .custom(BrandFont.mono, size: BrandFont.size(style), relativeTo: style)
+    }
+}
+
 /// Passwords, codes and the Secret Key: monospaced, so 0/O and 1/l differ.
-public let secretFont = Font.system(.body, design: .monospaced)
+public let secretFont = Font.afMono(.body)
 
 public struct Banner: View {
     let text: String
@@ -43,7 +94,7 @@ public struct Banner: View {
 
     public var body: some View {
         Text(text)
-            .font(.callout)
+            .font(.af(.callout))
             .foregroundStyle(danger ? Brand.danger : Brand.text)
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -108,9 +159,9 @@ public struct Logo: View {
         HStack(spacing: 10) {
             Mark().frame(height: 40)
             // The English logo everywhere for now, also on Arabic screens.
-            Text(verbatim: "Amanfold").font(.largeTitle.weight(.semibold)).foregroundStyle(Brand.text)
+            Text(verbatim: "Amanfold").font(.afDisplay(.largeTitle)).foregroundStyle(Brand.text)
             Text(L("beta"))
-                .font(.caption2.weight(.semibold))
+                .font(.af(.caption2, semibold: true))
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(Brand.infoBg, in: RoundedRectangle(cornerRadius: 6))
                 .foregroundStyle(Brand.primary)
@@ -130,7 +181,7 @@ public struct LTR: View {
 
     public var body: some View {
         Text(verbatim: text)
-            .font(secret ? secretFont : .body)
+            .font(secret ? secretFont : .af(.body))
             .environment(\.layoutDirection, .leftToRight)
             .textSelection(.disabled)
     }

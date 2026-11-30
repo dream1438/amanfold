@@ -145,12 +145,12 @@ struct ItemDetailView: View {
                 Section {
                     HStack(spacing: 14) {
                         Image(systemName: item.symbol).font(.title2).foregroundStyle(Brand.primary)
-                        Text(item.titleText).font(.title3.weight(.semibold))
+                        Text(item.titleText).font(.afDisplay(.title3))
                     }
                     if let vault, vault.shared {
                         HStack {
                             VaultChip(vault)
-                            if vault.readOnly { Text(L("read_only")).font(.footnote).foregroundStyle(Brand.muted) }
+                            if vault.readOnly { Text(L("read_only")).font(.af(.footnote)).foregroundStyle(Brand.muted) }
                         }
                     }
                 }
@@ -165,7 +165,7 @@ struct ItemDetailView: View {
                         }
                     }
                 }
-                if let toast { Section { Text(toast).font(.footnote).foregroundStyle(Brand.muted) } }
+                if let toast { Section { Text(toast).font(.af(.footnote)).foregroundStyle(Brand.muted) } }
                 if writable {
                     Section {
                         if !item.trashed && !targets.isEmpty {
@@ -252,7 +252,7 @@ struct FieldRow: View {
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(label).font(.caption).foregroundStyle(Brand.muted)
+                Text(label).font(.af(.caption)).foregroundStyle(Brand.muted)
                 if secret && !shown {
                     Text(verbatim: "••••••••").font(secretFont)
                 } else if ltr {
@@ -283,12 +283,12 @@ struct TotpRow: View {
             if let code = try? totpNow(secret: secret) {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(L("one_time_code")).font(.caption).foregroundStyle(Brand.muted)
+                        Text(L("one_time_code")).font(.af(.caption)).foregroundStyle(Brand.muted)
                         LTR(String(code.code.prefix(3)) + " " + String(code.code.dropFirst(3)))
-                            .font(.title3.monospacedDigit())
+                            .font(.af(.title3).monospacedDigit())
                     }
                     Spacer()
-                    Text(L("seconds_left", Int(code.secondsRemaining))).font(.footnote.monospacedDigit())
+                    Text(L("seconds_left", Int(code.secondsRemaining))).font(.af(.footnote).monospacedDigit())
                         .foregroundStyle(code.secondsRemaining <= 5 ? Brand.danger : Brand.muted)
                     Button { Clipboard.copy(code.code); onCopy() } label: { Image(systemName: "doc.on.doc") }
                         .buttonStyle(.borderless)

@@ -14,6 +14,7 @@ requests and no cookies, so it runs under a strict CSP:
 
 import hashlib
 import html
+import json
 import re
 import shutil
 import sys
@@ -103,17 +104,64 @@ User-agent: Diffbot
 User-agent: omgili
 Disallow: /
 
+# The waitlist pages carry noindex; crawlers must be allowed to fetch them
+# to see it, so nothing else is disallowed.
 User-agent: *
-Disallow: /beta/
-Disallow: /ar/beta/
+Allow: /
+
 Sitemap: {SITE}/sitemap.xml
 """
 
-def layout(t, page, frm, title, desc, body, *, robots="index,follow", body_class=""):
+
+def jsonld(data):
+    """A JSON-LD data block. Browsers never execute it, so the site's CSP
+    (script-src 'self') does not apply; "</" is escaped so text cannot end it."""
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    return f'<script type="application/ld+json">{text}</script>\n'
+
+
+def page_url(t, page):
+    return SITE + "/" + lang_root(t) + PAGES[page]
+
+
+def org_ld():
+    return {
+        "@type": "Organization",
+        "@id": SITE + "/#org",
+        "name": "Amanfold",
+        "alternateName": "أمان فولد",
+        "url": SITE + "/",
+        "logo": {"@type": "ImageObject", "url": SITE + "/assets/app-icon-512.png", "width": 512, "height": 512},
+        "email": "privacy@amanfold.com",
+        "sameAs": [GITHUB],
+    }
+
+
+def crumbs_ld(t, page, name):
+    return {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+            {"@type": "ListItem", "position": 1, "name": "Amanfold" if t is EN else "أمان فولد", "item": page_url(t, "home")},
+            {"@type": "ListItem", "position": 2, "name": name, "item": page_url(t, page)},
+        ],
+    }
+
+
+def layout(t, page, frm, title, desc, body, *, robots="index,follow", body_class="", ld=None):
     other = AR if t is EN else EN
-    canonical = SITE + "/" + lang_root(t) + PAGES[page]
+    canonical = page_url(t, page)
     alt_en = SITE + "/" + PAGES[page]
     alt_ar = SITE + "/ar/" + PAGES[page]
+    indexable = robots.startswith("index")
+    # Only pages search engines may index get a canonical URL and language
+    # alternates; pointing a noindex page (404, waitlist links) at an indexed
+    # one sends search engines mixed signals.
+    seo = f"""<link rel="canonical" href="{canonical}">
+<link rel="alternate" hreflang="en" href="{alt_en}">
+<link rel="alternate" hreflang="ar" href="{alt_ar}">
+<link rel="alternate" hreflang="x-default" href="{alt_en}">
+""" if indexable else ""
+    graph = jsonld({"@context": "https://schema.org", "@graph": ld}) if ld else ""
     nav = [
         ("problems", t["nav_problems"], href(t, "home", frm, "#why")),
         ("security", t["nav_security"], href(t, "security", frm)),
@@ -138,24 +186,35 @@ def layout(t, page, frm, title, desc, body, *, robots="index,follow", body_class
 <meta name="theme-color" content="#F4F6F3" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#081410" media="(prefers-color-scheme: dark)">
 <meta name="referrer" content="no-referrer">
-<link rel="canonical" href="{canonical}">
-<link rel="alternate" hreflang="en" href="{alt_en}">
-<link rel="alternate" hreflang="ar" href="{alt_ar}">
-<link rel="alternate" hreflang="x-default" href="{alt_en}">
-<meta property="og:type" content="website">
+{seo}<meta property="og:type" content="website">
 <meta property="og:site_name" content="Amanfold">
 <meta property="og:title" content="{html.escape(title)}">
 <meta property="og:description" content="{html.escape(desc)}">
 <meta property="og:url" content="{canonical}">
 <meta property="og:image" content="{SITE}/assets/og.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{html.escape(t["og_image_alt"])}">
 <meta property="og:locale" content="{"ar_AR" if t["lang"] == "ar" else "en_US"}">
+<meta property="og:locale:alternate" content="{"en_US" if t["lang"] == "ar" else "ar_AR"}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{html.escape(title)}">
+<meta name="twitter:description" content="{html.escape(desc)}">
+<meta name="twitter:image" content="{SITE}/assets/og.png">
+<meta name="twitter:image:alt" content="{html.escape(t["og_image_alt"])}">
+<meta name="application-name" content="Amanfold">
+<meta name="apple-mobile-web-app-title" content="Amanfold">
+<meta name="format-detection" content="telephone=no">
 <link rel="icon" href="{asset(frm, "favicon.ico")}" sizes="48x48">
 <link rel="icon" href="{asset(frm, "favicon.svg")}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{asset(frm, "apple-touch-icon.png")}">
+<link rel="mask-icon" href="{asset(frm, "safari-pinned-tab.svg")}" color="#0B6E4F">
+<link rel="manifest" href="{"../" * frm.count("/")}site.webmanifest">
 <link rel="preload" href="{asset(frm, "fonts/readex-pro-" + ("arabic" if t["lang"] == "ar" else "latin") + "-wght-normal.woff2")}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{asset(frm, "site.css")}">
 <script src="{asset(frm, "site.js")}" defer></script>
-</head>
+{graph}</head>
 <body class="{body_class}">
 <a class="skip" href="#main">{t["skip"]}</a>
 <header class="top">
@@ -404,7 +463,57 @@ def home(t, frm):
   </div>
 </section>
 """
-    return layout(t, "home", frm, t["home_title"], t["home_desc"], body, body_class="home")
+    plain = lambda x: html.unescape(re.sub(r"<[^>]+>", "", x))
+    offers = [
+        {"@type": "Offer", "name": t[f"plan_{k}"], "price": price, "priceCurrency": "USD"}
+        for k, price in (("free", "0"), ("premium", "2.99"), ("family", "4.99"))
+    ]
+    ld = [
+        org_ld(),
+        {
+            "@type": "WebSite",
+            "@id": SITE + "/#site",
+            "url": SITE + "/",
+            "name": "Amanfold",
+            "alternateName": "أمان فولد",
+            "inLanguage": ["en", "ar"],
+            "publisher": {"@id": SITE + "/#org"},
+        },
+        {
+            "@type": "WebPage",
+            "@id": page_url(t, "home") + "#page",
+            "url": page_url(t, "home"),
+            "name": t["home_title"],
+            "description": t["home_desc"],
+            "inLanguage": t["lang"],
+            "isPartOf": {"@id": SITE + "/#site"},
+            "about": {"@id": SITE + "/#app"},
+        },
+        {
+            "@type": "SoftwareApplication",
+            "@id": SITE + "/#app",
+            "name": "Amanfold",
+            "applicationCategory": "SecurityApplication",
+            "operatingSystem": "Chrome, Edge, Firefox, Android, iOS",
+            "description": t["home_desc"],
+            "url": page_url(t, "home"),
+            "image": SITE + "/assets/og.png",
+            "license": "https://www.apache.org/licenses/LICENSE-2.0",
+            "isAccessibleForFree": True,
+            "publisher": {"@id": SITE + "/#org"},
+            "offers": offers,
+        },
+        {
+            "@type": "FAQPage",
+            "@id": page_url(t, "home") + "#faq",
+            "inLanguage": t["lang"],
+            "mainEntity": [
+                {"@type": "Question", "name": plain(t[f"q{i}"]), "acceptedAnswer": {"@type": "Answer", "text": plain(t[f"a{i}"])}}
+                for i in range(1, 7)
+            ],
+        },
+    ]
+    return layout(t, "home", frm, t["home_title"], t["home_desc"], body, body_class="home", ld=ld)
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +565,22 @@ def security(t, frm):
   </article>
 </div>
 """
-    return layout(t, "security", frm, t["sec_title"] + " · Amanfold", t["sec_desc"], body)
+    ld = [
+        org_ld(),
+        {
+            "@type": "TechArticle",
+            "@id": page_url(t, "security") + "#article",
+            "headline": t["sec_title"],
+            "description": t["sec_desc"],
+            "url": page_url(t, "security"),
+            "inLanguage": t["lang"],
+            "author": {"@id": SITE + "/#org"},
+            "publisher": {"@id": SITE + "/#org"},
+            "image": SITE + "/assets/og.png",
+        },
+        crumbs_ld(t, "security", t["nav_security"]),
+    ]
+    return layout(t, "security", frm, t["sec_title"] + " · Amanfold", t["sec_desc"], body, ld=ld)
 
 
 # ---------------------------------------------------------------------------
@@ -482,7 +606,20 @@ def privacy(t, frm):
 </section>
 <div class="wrap narrow"><article class="doc">{"".join(parts)}</article></div>
 """
-    return layout(t, "privacy", frm, t["priv_title"] + " · Amanfold", t["priv_desc"], body)
+    ld = [
+        org_ld(),
+        {
+            "@type": "WebPage",
+            "@id": page_url(t, "privacy") + "#page",
+            "url": page_url(t, "privacy"),
+            "name": t["priv_title"],
+            "description": t["priv_desc"],
+            "inLanguage": t["lang"],
+            "publisher": {"@id": SITE + "/#org"},
+        },
+        crumbs_ld(t, "privacy", t["footer_privacy"]),
+    ]
+    return layout(t, "privacy", frm, t["priv_title"] + " · Amanfold", t["priv_desc"], body, ld=ld)
 
 
 def status_page(t, frm, page, title, inner, action):
@@ -591,6 +728,34 @@ def main():
     (a / "favicon.svg").write_text(fav)
     shutil.copy(BRAND / "app-icon" / "favicon.ico", a / "favicon.ico")
     shutil.copy(BRAND / "app-icon" / "png" / "app-icon-180.png", a / "apple-touch-icon.png")
+    for n in (192, 512):
+        shutil.copy(BRAND / "app-icon" / "png" / f"app-icon-{n}.png", a / f"app-icon-{n}.png")
+    shutil.copy(BRAND / "app-icon" / "safari-pinned-tab.svg", a / "safari-pinned-tab.svg")
+    write(
+        "site.webmanifest",
+        json.dumps(
+            {
+                "name": "Amanfold",
+                "short_name": "Amanfold",
+                "description": EN["home_desc"],
+                "start_url": "/",
+                "scope": "/",
+                "display": "browser",
+                "lang": "en",
+                "dir": "ltr",
+                "background_color": "#F4F6F3",
+                "theme_color": "#0B6E4F",
+                "icons": [
+                    {"src": "/assets/app-icon-192.png", "sizes": "192x192", "type": "image/png"},
+                    {"src": "/assets/app-icon-512.png", "sizes": "512x512", "type": "image/png"},
+                    {"src": "/assets/favicon.svg", "sizes": "any", "type": "image/svg+xml"},
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+    )
     if (HERE / "assets" / "og.png").exists():
         shutil.copy(HERE / "assets" / "og.png", a / "og.png")
     # The sprite hides itself with an inline style attribute, which a strict
@@ -601,14 +766,24 @@ def main():
     tokens = (BRAND / "tokens" / "tokens.css").read_text()
     (a / "site.css").write_text(tokens + "\n" + (a / "site.css").read_text())
 
+    # Each URL lists its language twin, so search engines show Arabic
+    # readers the Arabic page and English readers the English one.
+    def alternates(p):
+        return "".join(
+            f'<xhtml:link rel="alternate" hreflang="{h}" href="{SITE}/{r}{PAGES[p]}"/>'
+            for h, r in (("en", ""), ("ar", "ar/"), ("x-default", ""))
+        )
+
     urls = "".join(
-        f"<url><loc>{SITE}/{lang_root(t)}{PAGES[p]}</loc></url>"
+        f"\n<url><loc>{SITE}/{lang_root(t)}{PAGES[p]}</loc>{alternates(p)}</url>"
         for t in (EN, AR)
         for p in ("home", "security", "privacy")
     )
     write(
         "sitemap.xml",
-        f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>\n',
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">'
+        f"{urls}\n</urlset>\n",
     )
     write("robots.txt", ROBOTS.replace("{SITE}", SITE))
     write(
