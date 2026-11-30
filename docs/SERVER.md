@@ -54,8 +54,10 @@ The apps verify everything themselves and assume the server may be hostile
 keep honest devices consistent and stop a buggy or malicious *member* from
 corrupting a shared vault:
 
-* **Login**: OPAQUE; unknown emails get fake but stable answers; per-email
-  and per-address rate limits; single-use login state that expires in 2 minutes.
+* **Login**: OPAQUE; unknown emails get fake but stable answers; rate limits
+  per email and client address, per email overall (looser) and per address,
+  with successful logins refunded so guessing cannot lock the owner out;
+  single-use login state that expires in 2 minutes.
 * **Sessions**: the bearer token is derived by both sides from the OPAQUE
   session key (`auth::api_token`), so it never travels in the login messages.
   Sessions expire after 30 days unused or 180 days in total; devices can be

@@ -28,8 +28,15 @@ pub struct Limits {
     pub prelogin_ip: Rule,
     /// Login attempts per client address.
     pub login_ip: Rule,
-    /// Login attempts per email address (protects one account from guessing).
+    /// Unfinished login attempts per email address from one client address
+    /// (protects one account from guessing). A successful login gives its
+    /// attempt back, so only failed or abandoned ones count.
     pub login_email: Rule,
+    /// Unfinished login attempts per email address from all client
+    /// addresses together. Looser than `login_email`, so someone guessing
+    /// from one place cannot lock the owner out from another (R17), while
+    /// guessing from many places is still capped.
+    pub login_email_any: Rule,
     /// Emails sent (sign-up, recovery) per address.
     pub mail_email: Rule,
     /// Emails requested per client address.
@@ -56,6 +63,7 @@ impl Default for Limits {
             prelogin_ip: Rule::new(60, 60),
             login_ip: Rule::new(30, 300),
             login_email: Rule::new(10, 900),
+            login_email_any: Rule::new(50, 900),
             mail_email: Rule::new(5, 3600),
             mail_ip: Rule::new(20, 3600),
             verify_ip: Rule::new(30, 300),
@@ -146,6 +154,15 @@ impl RateLimiter {
         }
         w.hits += cost;
         Ok(())
+    }
+
+    /// Give back one hit on `key` (an attempt that turned out to be
+    /// honest, such as a login that succeeded).
+    pub fn refund(&self, key: &str) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(w) = map.get_mut(key) {
+            w.hits = w.hits.saturating_sub(1);
+        }
     }
 
     #[cfg(test)]

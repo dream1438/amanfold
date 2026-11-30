@@ -177,6 +177,10 @@ pub struct Vault {
     /// failing the whole sync; their digest is kept so this device's
     /// manifests still list the server's version and nothing is dropped.
     quarantined: BTreeSet<Uuid>,
+    /// Manifests for this vault carry key proofs (one was seen or made), so
+    /// one without a proof is refused. Manifests from app versions before
+    /// the proof are accepted only until then.
+    key_proofs: bool,
 }
 
 impl Vault {
@@ -191,6 +195,7 @@ impl Vault {
             pending: None,
             last_seq: None,
             quarantined: BTreeSet::new(),
+            key_proofs: false,
         }
     }
 
@@ -300,6 +305,7 @@ impl Vault {
             out.push(rec);
         }
         self.key = next;
+        self.key_proofs = true;
         // Rotation replaces every record on the server, so unreadable
         // records set aside by sync are dropped with the old key.
         for id in std::mem::take(&mut self.quarantined) {
@@ -378,6 +384,11 @@ impl Vault {
                 "vault key rotated: fetch the new grant first",
             ));
         }
+        if manifest.has_key_proof() {
+            manifest.check_key_proof(&self.key)?;
+        } else if self.key_proofs {
+            return Err(Error::BadSignature);
+        }
         // A manifest at the last sequence number would leave no next one to
         // sign: refuse it rather than wrap or panic later.
         if body.seq == u64::MAX {
@@ -441,6 +452,7 @@ impl Vault {
         self.confirmed.extend(body.entries.keys().copied());
         self.base = body.entries.iter().map(|(k, d)| (*k, d.0)).collect();
         self.pending = None;
+        self.key_proofs |= manifest.has_key_proof();
         Ok(uploads)
     }
 }
@@ -459,6 +471,8 @@ struct CacheBody {
     base: Vec<(Uuid, manifest::RecordDigest)>,
     #[serde(default)]
     quarantined: Vec<Uuid>,
+    #[serde(default)]
+    key_proofs: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -510,6 +524,7 @@ impl Vault {
                 .map(|(k, v)| (*k, manifest::RecordDigest(*v)))
                 .collect(),
             quarantined: self.quarantined.iter().copied().collect(),
+            key_proofs: self.key_proofs,
         };
         aead::seal(
             self.key.key(),
@@ -537,6 +552,7 @@ impl Vault {
         v.last_seq = body.last_seq;
         v.base = body.base.iter().map(|(k, d)| (*k, d.0)).collect();
         v.quarantined = body.quarantined.iter().copied().collect();
+        v.key_proofs = body.key_proofs;
         Ok(v)
     }
 
@@ -545,17 +561,41 @@ impl Vault {
     /// rollback state. Every local item key is replaced, so edits made before
     /// the new records arrive are not readable with the old keys a removed
     /// member may have kept.
-    pub fn rekey(&mut self, next: VaultKey) -> Result<()> {
+    ///
+    /// The new key is taken only together with the vault's current
+    /// `manifest`: signed by one of `trusted_writers`, for exactly the new
+    /// key's epoch, not older than one already seen, and with a key proof
+    /// made with the new key. A grant alone is not enough, so a member cannot
+    /// plant a far-future key that devices would switch to after the member
+    /// is removed: once removed, they are no longer a trusted writer and
+    /// cannot sign the manifest that would make it current.
+    pub fn rekey(
+        &mut self,
+        next: VaultKey,
+        manifest: &manifest::SignedManifest,
+        trusted_writers: &[PublicKeys],
+    ) -> Result<()> {
         if next.id() != self.key.id() {
             return Err(Error::InvalidArgument("key for another vault"));
         }
         if next.epoch() <= self.key.epoch() {
             return Err(Error::Rollback("vault key is not newer"));
         }
+        let body = manifest.verify(trusted_writers)?;
+        if body.vault_id != next.id() || body.epoch != next.epoch() {
+            return Err(Error::Rollback(
+                "new vault key is not the one the vault's manifest uses",
+            ));
+        }
+        if self.last_seq.is_some_and(|s| body.seq < s) {
+            return Err(Error::Rollback("manifest older than one already seen"));
+        }
+        manifest.check_key_proof(&next)?;
         for (_, ik) in self.items.values_mut() {
             *ik = keys::new_symmetric_key();
         }
         self.key = next;
+        self.key_proofs = true;
         Ok(())
     }
 }
@@ -731,6 +771,8 @@ mod tests {
 
     #[test]
     fn rekey_after_someone_else_rotates() {
+        let owner = AccountKeys::generate();
+        let trusted = [owner.public()];
         let mut a = Vault::new(VaultKey::generate());
         let mut b = Vault::new(a.key().clone());
         let mut c = Clock::new(1);
@@ -738,14 +780,80 @@ mod tests {
         b.apply_remote(&rec, u64::MAX).unwrap();
         let old_ik = b.items.values().next().unwrap().1.clone();
         let recs = a.rotate().unwrap();
-        assert!(b.rekey(a.key().clone()).is_ok());
+        let m = a.sign_manifest(&owner);
+        // The new key needs the manifest that uses it.
+        let stale = Vault::new(b.key().clone()).sign_manifest(&owner);
+        assert!(b.rekey(a.key().clone(), &stale, &trusted).is_err());
+        assert!(b.rekey(a.key().clone(), &m, &[]).is_err());
+        assert!(b.rekey(a.key().clone(), &m, &trusted).is_ok());
         assert_ne!(b.items.values().next().unwrap().1, old_ik);
         assert!(b.apply_remote(&recs[0], u64::MAX).unwrap().is_none());
         assert_eq!(b.items().count(), 1);
         // Older or foreign keys are refused.
         let older = b.key().clone();
-        assert!(b.rekey(older).is_err());
-        assert!(b.rekey(VaultKey::generate().next()).is_err());
+        assert!(b.rekey(older, &m, &trusted).is_err());
+        assert!(b.rekey(VaultKey::generate().next(), &m, &trusted).is_err());
+    }
+
+    #[test]
+    fn a_planted_future_key_is_not_taken_without_a_trusted_manifest() {
+        let owner = AccountKeys::generate();
+        let removed = AccountKeys::generate();
+        let vk = VaultKey::generate();
+        let mut victim = Vault::new(vk.clone());
+        // While still a member, `removed` makes a far-future key and a
+        // manifest that proves it, and a misbehaving server keeps both.
+        let mut far = vk.clone();
+        for _ in 0..1000 {
+            far = far.next();
+        }
+        let mut theirs = Vault::new(far.clone());
+        let planted = theirs.sign_manifest(&removed);
+        // After removal only the owner is a trusted writer.
+        assert!(
+            victim
+                .rekey(far.clone(), &planted, &[owner.public()])
+                .is_err()
+        );
+        // A trusted writer's manifest for that epoch, but proven with
+        // another key (the owner's real one), does not make it current either.
+        let mut real = far.clone();
+        real.key = keys::new_symmetric_key();
+        let owners = Vault::new(real).sign_manifest(&owner);
+        assert!(matches!(
+            victim.rekey(far, &owners, &[owner.public()]),
+            Err(Error::BadSignature)
+        ));
+        assert_eq!(victim.key().epoch(), 0);
+    }
+
+    #[test]
+    fn manifests_must_prove_the_vault_key_once_proofs_are_seen() {
+        let owner = AccountKeys::generate();
+        let trusted = [owner.public()];
+        let vk = VaultKey::generate();
+        let mut writer = Vault::new(vk.clone());
+        let mut reader = Vault::new(vk.clone());
+        // A trusted signer without the vault key (a forged proof) is refused.
+        let mut forged = writer.sign_manifest(&owner);
+        forged.key_proof = vec![0; 32];
+        assert!(matches!(
+            reader.sync_verified(&forged, &[], &trusted, 1),
+            Err(Error::BadSignature)
+        ));
+        // A manifest from before proofs existed is accepted, until a proven
+        // one has been seen.
+        let mut legacy = writer.sign_manifest(&owner);
+        legacy.key_proof.clear();
+        reader.sync_verified(&legacy, &[], &trusted, 1).unwrap();
+        let proven = writer.sign_manifest(&owner);
+        reader.sync_verified(&proven, &[], &trusted, 1).unwrap();
+        // The cache keeps that across restarts.
+        let mut reader = Vault::from_cache(vk, &reader.export_cache()).unwrap();
+        assert!(matches!(
+            reader.sync_verified(&legacy, &[], &trusted, 1),
+            Err(Error::BadSignature)
+        ));
     }
 
     #[test]

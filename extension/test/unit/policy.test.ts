@@ -66,11 +66,28 @@ test("cards: same site fills, other sites ask first, nested foreign chains are r
   ];
   let p = planCard(frames, [], siteOf);
   assert.deepEqual(p.targets.map((x) => x.frameId), [0, 1]);
-  assert.deepEqual(p.needsConfirm, [{ frameId: 2, host: "js.stripe.com" }]);
+  const key = "frame:2:https://js.stripe.com/elements";
+  assert.deepEqual(p.needsConfirm, [{ frameId: 2, host: "js.stripe.com", key }]);
   assert.deepEqual(p.blocked, ["other.io"]);
-  p = planCard(frames, [2], siteOf);
+  p = planCard(frames, [key], siteOf);
   assert.deepEqual(p.targets.map((x) => x.frameId), [0, 1, 2]);
   assert.deepEqual(p.needsConfirm, []);
+});
+
+test("cards: a yes is for that frame's document, not whatever the frame loads next", () => {
+  const doc = (url: string, documentId: string): ScannedFrame => ({ ...f(2, 0, url, card), documentId });
+  const before = [f(0, -1, "https://shop.com/checkout", card), doc("https://js.stripe.com/elements", "A")];
+  const yes = planCard(before, [], siteOf).needsConfirm.map((x) => x.key);
+  assert.deepEqual(yes, ["doc:A"]);
+  assert.deepEqual(planCard(before, yes, siteOf).targets.map((x) => x.frameId), [0, 2]);
+  // Same frame id, new document (the frame navigated, even to the same host).
+  const after = [f(0, -1, "https://shop.com/checkout", card), doc("https://evil.io/card", "B")];
+  const p = planCard(after, yes, siteOf);
+  assert.deepEqual(p.targets.map((x) => x.frameId), [0]);
+  assert.deepEqual(p.needsConfirm.map((x) => x.host), ["evil.io"]);
+  // Without document ids, the yes is for that frame at that exact address.
+  const noIds = [f(0, -1, "https://shop.com/checkout", card), f(2, 0, "https://evil.io/card", card)];
+  assert.deepEqual(planCard(noIds, ["frame:2:https://js.stripe.com/elements"], siteOf).targets.map((x) => x.frameId), [0]);
 });
 
 test("cards: nothing without a web page on top", () => {

@@ -136,6 +136,6 @@ Unsigned Extensions", so it is built but not driven automatically.
 * Moving vault ownership to someone else (the server doesn't support it yet).
 * Passkeys, identities, import from other managers, an in-page suggestion
   menu (left out on purpose for now: in-page menus are the main target of
-  extension clickjacking), clearing the clipboard after the popup closes.
+  extension clickjacking).
 * The production server address and its pinned OPAQUE key (until then the
   key is pinned on first contact).

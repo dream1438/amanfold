@@ -477,8 +477,16 @@ pub async fn login_start(
     let email = normalize_email(&req.email)?;
     st.limiter
         .hit(&format!("login-ip:{}", ip.0), st.cfg.limits.login_ip)?;
-    st.limiter
-        .hit(&format!("login-email:{email}"), st.cfg.limits.login_email)?;
+    // Per email, counted per client address and (more loosely) overall, so
+    // guessing from one place cannot lock the owner out everywhere (R17).
+    // A successful login gives its attempt back in `login_finish`.
+    let pair_key = format!("login-pair:{email}|{}", ip.0);
+    let any_key = format!("login-email:{email}");
+    st.limiter.hit(&pair_key, st.cfg.limits.login_email)?;
+    if let Err(e) = st.limiter.hit(&any_key, st.cfg.limits.login_email_any) {
+        st.limiter.refund(&pair_key);
+        return Err(e);
+    }
     let e = email.clone();
     let found = st.read(move |c| account_by_email(c, &e)).await?;
     let (account_id, credential_id, record) = match found {
@@ -518,6 +526,7 @@ pub async fn login_start(
                 credential_id,
                 state,
                 expires: now + LOGIN_TTL,
+                limit_keys: [pair_key, any_key],
             },
         );
     }
@@ -553,6 +562,9 @@ pub async fn login_finish(
     let key = auth::server_login_finish(pending.state, &req.finalization.0, &pending.credential_id)
         .map_err(|_| ApiError::VerificationFailed)?;
     let account_id = pending.account_id.ok_or(ApiError::VerificationFailed)?;
+    for k in &pending.limit_keys {
+        st.limiter.refund(k);
+    }
     let token = auth::api_token(&key);
     let token = token.expose().to_vec();
     let device = device_name(req.device_name);

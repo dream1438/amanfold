@@ -338,6 +338,7 @@ async fn sync_server_under_load() {
             prelogin_ip: open,
             login_ip: open,
             login_email: open,
+            login_email_any: open,
             mail_email: open,
             mail_ip: open,
             verify_ip: open,

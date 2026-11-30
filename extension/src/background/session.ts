@@ -631,11 +631,18 @@ async function syncOnce(o: Open, id: string, api: Api): Promise<boolean> {
     `/v1/vaults/${id}/sync?since=${sv.seq}`,
   );
   if (r.epoch > vault.epoch()) {
-    // Someone removed a member and moved the vault to a new key.
+    // Someone removed a member and moved the vault to a new key. Only an
+    // owner or manager whose safety number was compared may do that, and the
+    // core takes the key only together with the vault's manifest, signed by
+    // a verified writer and proving that exact key.
     const grant = await newestGrant(api, id);
     const granter = toB64((await loadCore()).grantGranter(fromB64(grant)));
-    if (!trustedKey(o, stored, granter)) fail("BadSignature", "new vault key from someone not verified");
-    o.account.acceptRotation(vault, fromB64(grant), fromB64(granter));
+    const { members } = await api.get<{ members: MemberRow[] }>(`/v1/vaults/${id}/members`);
+    const mayRotate =
+      granter === toB64(o.me) ||
+      members.some((m) => m.active && m.public_keys === granter && canManage(m.role) && trustedKey(o, stored, granter));
+    if (!mayRotate || !r.manifest) fail("BadSignature", "new vault key from someone not verified or not a manager");
+    o.account.acceptRotation(vault, fromB64(grant), fromB64(granter), fromB64(r.manifest), writers(o, stored));
     sv.grant = grant;
     sv.granter = granter === toB64(o.me) ? "" : granter;
   }

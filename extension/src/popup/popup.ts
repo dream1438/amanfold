@@ -170,15 +170,9 @@ function input(name: string, label: MessageKey, attrs: Attrs = {}) {
 async function copy(text: string) {
   await navigator.clipboard.writeText(text);
   toast(t("copied"));
-  // Best effort: clear it again if the popup is still open in 30 s.
-  setTimeout(() => {
-    void navigator.clipboard.readText?.().then(
-      (cur) => {
-        if (cur === text) void navigator.clipboard.writeText("");
-      },
-      () => undefined,
-    );
-  }, 30_000);
+  // The background empties the clipboard in 30 s, even once this popup has
+  // closed (which is usually right after the copy).
+  void call({ type: "copied" }).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------------------
@@ -447,14 +441,14 @@ function itemRow(i: ItemView, opts: { fill?: boolean } = {}) {
   );
 }
 
-async function fill(i: ItemView, extra: { confirmFrames?: number[]; anySite?: boolean } = {}) {
+async function fill(i: ItemView, extra: { confirmFrames?: string[]; anySite?: boolean } = {}) {
   if (tabId === undefined) return;
   try {
     const r = await call<FillResult>({ type: "fill", tabId, itemId: i.id, ...extra });
     if (r.needsConfirm?.length) {
       const hosts = r.needsConfirm.map((x) => x.host).join(", ");
       if (confirm(t("confirmFrame", hosts))) {
-        return fill(i, { ...extra, confirmFrames: r.needsConfirm.map((x) => x.frameId) });
+        return fill(i, { ...extra, confirmFrames: r.needsConfirm.map((x) => x.key) });
       }
       return;
     }

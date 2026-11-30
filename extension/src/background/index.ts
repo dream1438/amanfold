@@ -11,6 +11,7 @@ import { loadCore } from "./core.ts";
 import { fillTab, itemUrls } from "./fill.ts";
 import * as s from "./session.ts";
 import { getAccount, getSettings, setSettings } from "./store.ts";
+import { emptyClipboard } from "../shared/clipboard.ts";
 import type { ContentEvent, ItemView, PendingSave, Reply, Req, Status, TabInfo } from "../shared/types.ts";
 
 const EXT = chrome.runtime.getURL("");
@@ -120,6 +121,10 @@ chrome.tabs.onRemoved.addListener((tabId) => captured.delete(tabId));
 
 chrome.alarms.create("tick", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === CLEAR_CLIPBOARD) {
+    void clearClipboard();
+    return;
+  }
   if (a.name !== "tick") return;
   void s.serial(async () => {
     await s.autoLockCheck();
@@ -127,6 +132,46 @@ chrome.alarms.onAlarm.addListener((a) => {
     if (minute % 5 === 0 && (await s.unlocked())) await s.syncNow().catch(() => undefined);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Copied secrets: emptied from the clipboard 30 s after the last copy (Chrome
+// before 120 rounds alarms up to a minute). Like other password managers this
+// empties the clipboard whatever it holds by then: reading it to compare would
+// need the "read everything you copy" permission.
+// ---------------------------------------------------------------------------
+
+const CLEAR_CLIPBOARD = "clear-clipboard";
+
+async function clearClipboard() {
+  try {
+    if (__AMANFOLD_TARGET__ === "chrome" && chrome.offscreen) {
+      const url = chrome.runtime.getURL("offscreen.html");
+      const open = await chrome.runtime.getContexts?.({ documentUrls: [url] });
+      if (!open?.length) {
+        await chrome.offscreen.createDocument({
+          url: "offscreen.html",
+          reasons: [chrome.offscreen.Reason.CLIPBOARD],
+          justification: "Empty the clipboard after a password was copied.",
+        });
+      }
+      try {
+        await chrome.runtime.sendMessage({ target: "offscreen", type: "emptyClipboard" });
+      } finally {
+        await chrome.offscreen.closeDocument().catch(() => undefined);
+      }
+    } else {
+      emptyClipboard();
+    }
+  } catch {
+    // Best effort: a browser that refuses leaves the copy in place.
+  }
+}
+
+declare const __AMANFOLD_TEST__: boolean;
+if (__AMANFOLD_TEST__) {
+  // End-to-end tests run the clean-up at once instead of waiting for the alarm.
+  (globalThis as { amanfoldClearClipboard?: () => Promise<void> }).amanfoldClearClipboard = clearClipboard;
+}
 
 // ---------------------------------------------------------------------------
 // Keyboard shortcut: fill the one login for this page, else open the popup.
@@ -258,6 +303,9 @@ async function handle(req: Req): Promise<unknown> {
       await badge(req.tabId);
       return;
     }
+    case "copied":
+      await chrome.alarms.create(CLEAR_CLIPBOARD, { delayInMinutes: 0.5 });
+      return null;
     case "totp":
       return (await loadCore()).totpNow(req.secret);
     case "generate": {

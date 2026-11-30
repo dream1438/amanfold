@@ -22,6 +22,7 @@ g.Date = FakeDate;
 g.__AMANFOLD_VERSION__ = "test";
 g.__AMANFOLD_TARGET__ = "chrome";
 g.__AMANFOLD_SERVER__ = "http://127.0.0.1:1";
+g.__AMANFOLD_TEST__ = false;
 const wasm = await readFile(new URL("../../pkg/amanfold_wasm_bg.wasm", import.meta.url));
 g.fetch = async (url: unknown) => {
   if (String(url).endsWith("core.wasm")) return new Response(wasm, { headers: { "content-type": "application/wasm" } });

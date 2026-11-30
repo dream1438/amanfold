@@ -67,7 +67,7 @@ function fail(name: string): never {
 export async function fillTab(
   tabId: number,
   item: ItemView,
-  opts: { confirmFrames?: number[]; anySite?: boolean; noTotp?: boolean; lookalikes: (url: string) => string[] },
+  opts: { confirmFrames?: string[]; anySite?: boolean; noTotp?: boolean; lookalikes: (url: string) => string[] },
 ): Promise<FillResult> {
   const core = await loadCore();
   const match = (saved: string, page: string) => core.siteMatch(saved, page) as Strength;

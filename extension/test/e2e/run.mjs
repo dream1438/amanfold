@@ -265,6 +265,18 @@ try {
   await otp.waitForFunction(() => document.querySelector("#otp").value !== "");
   assert.match(await value(otp, "#otp"), /^\d{6}$/);
   log("one-time code filled from the login's TOTP secret");
+
+  // --- A copied password is emptied from the clipboard after the popup closes --
+  await a.ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await p.bringToFront();
+  await p.locator("[data-testid=matches] li .row-main").first().click();
+  await p.locator(".field").filter({ hasText: "••••••••" }).getByRole("button", { name: "Copy" }).click();
+  assert.notEqual(await p.evaluate(() => navigator.clipboard.readText()), "", "password copied");
+  const sw = a.ctx.serviceWorkers().find((w) => w.url().endsWith("/background.js"));
+  assert.ok(await sw.evaluate(() => chrome.alarms.get("clear-clipboard")), "clean-up scheduled");
+  await sw.evaluate(() => globalThis.amanfoldClearClipboard());
+  assert.equal(await p.evaluate(() => navigator.clipboard.readText()), "", "clipboard emptied");
+  log("copied password emptied from the clipboard by the background, not the popup");
   await p.close();
   await otp.close();
 

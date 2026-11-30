@@ -9,6 +9,13 @@
 //! trust, refuse a sequence number lower than one they have seen, and check
 //! that the records they download are exactly the ones listed.
 //!
+//! Each manifest also carries a key proof: an HMAC of its body under a key
+//! derived from the vault key of its epoch. A signature only shows *who*
+//! wrote the manifest; the proof shows they hold *that* vault key, so a
+//! member who was removed (and never got the new key) cannot sign manifests
+//! for the new epoch, and a newer key handed out in a grant is only taken
+//! once a manifest proves it (see [`crate::vault::Vault::rekey`]).
+//!
 //! The server enforces that a new manifest's `seq` is exactly one more than
 //! the stored one (compare-and-swap), which serialises concurrent writers.
 //! Remaining gap: a server can withhold *all* updates from a device and keep
@@ -18,9 +25,13 @@
 
 use std::collections::BTreeMap;
 
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::{
     Error, FORMAT_VERSION, Result,
@@ -68,10 +79,31 @@ pub struct SignedManifest {
     /// Ed25519 signature over the CBOR encoding of `body`.
     #[serde(with = "serde_bytes")]
     pub signature: Vec<u8>,
+    /// HMAC-SHA256 of the CBOR encoding of `body` under a key derived from
+    /// the vault key of `body.epoch`: proof that the signer holds that key.
+    /// Empty in manifests from app versions before the proof existed.
+    #[serde(default, with = "serde_bytes")]
+    pub key_proof: Vec<u8>,
 }
 
 fn ctx() -> Context {
     Context::new("vault-manifest")
+}
+
+fn key_proof(vault: &VaultKey, body_cbor: &[u8]) -> [u8; 32] {
+    let hk = Hkdf::<Sha256>::new(
+        Some(b"amanfold/v1/manifest-key-proof"),
+        vault.key().expose(),
+    );
+    let mut info = Vec::with_capacity(20);
+    info.extend_from_slice(vault.id().as_bytes());
+    info.extend_from_slice(&vault.epoch().to_be_bytes());
+    let mut k = Zeroizing::new([0u8; 32]);
+    hk.expand(&info, &mut *k)
+        .expect("32 bytes is a valid HKDF length");
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&*k).expect("any key length");
+    m.update(body_cbor);
+    m.finalize().into_bytes().into()
 }
 
 impl SignedManifest {
@@ -93,8 +125,33 @@ impl SignedManifest {
                 .collect(),
             signer: author.public(),
         };
-        let signature = author.sign(&ctx(), &to_cbor(&body)).to_vec();
-        Self { body, signature }
+        let bytes = to_cbor(&body);
+        let signature = author.sign(&ctx(), &bytes).to_vec();
+        let key_proof = key_proof(vault, &bytes).to_vec();
+        Self {
+            body,
+            signature,
+            key_proof,
+        }
+    }
+
+    /// Whether this manifest carries a key proof (every manifest made by
+    /// this version does).
+    pub fn has_key_proof(&self) -> bool {
+        !self.key_proof.is_empty()
+    }
+
+    /// Check that whoever made this manifest held `vault`, the key of the
+    /// manifest's vault and epoch.
+    pub fn check_key_proof(&self, vault: &VaultKey) -> Result<()> {
+        if self.body.vault_id != vault.id() || self.body.epoch != vault.epoch() {
+            return Err(Error::BadSignature);
+        }
+        let want = key_proof(vault, &to_cbor(&self.body));
+        if self.key_proof.len() != 32 || !bool::from(want.ct_eq(&self.key_proof)) {
+            return Err(Error::BadSignature);
+        }
+        Ok(())
     }
 
     /// Check the format, that the signer is trusted, and the signature.

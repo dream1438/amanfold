@@ -74,11 +74,22 @@ export function planLogin(
 
 export interface CardPlan {
   targets: ScannedFrame[];
-  needsConfirm: { frameId: number; host: string }[];
+  needsConfirm: { frameId: number; host: string; key: string }[];
   blocked: string[];
 }
 
-export function planCard(frames: ScannedFrame[], confirmed: number[], site: SiteFn): CardPlan {
+/**
+ * What the person says yes to when a card goes into another site's frame:
+ * that frame's document (and, where the browser gives no document id, that
+ * frame at that exact address). A frame id alone is reused when the frame
+ * navigates, so a yes for a payment provider must not carry over to whatever
+ * the frame loads next.
+ */
+export function confirmKey(f: Frame): string {
+  return f.documentId ? `doc:${f.documentId}` : `frame:${f.frameId}:${f.url}`;
+}
+
+export function planCard(frames: ScannedFrame[], confirmed: string[], site: SiteFn): CardPlan {
   const top = frames.find((f) => f.parentFrameId === -1);
   const topSite = top && site(top.url)?.site;
   const plan: CardPlan = { targets: [], needsConfirm: [], blocked: [] };
@@ -93,10 +104,10 @@ export function planCard(frames: ScannedFrame[], confirmed: number[], site: Site
     }
     if (!chain.every((a) => site(a.url)?.site === topSite)) {
       plan.blocked.push(s.host);
-    } else if (s.site === topSite || confirmed.includes(f.frameId)) {
+    } else if (s.site === topSite || confirmed.includes(confirmKey(f))) {
       plan.targets.push(f);
     } else {
-      plan.needsConfirm.push({ frameId: f.frameId, host: s.host });
+      plan.needsConfirm.push({ frameId: f.frameId, host: s.host, key: confirmKey(f) });
     }
   }
   return plan;

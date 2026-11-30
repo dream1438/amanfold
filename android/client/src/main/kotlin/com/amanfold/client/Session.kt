@@ -692,11 +692,18 @@ class Amanfold(
         val v = o.vaults[id] ?: return
         val r = api.get("/v1/vaults/$id/sync?since=${sv.seq}")
         if ((r.long("epoch") ?: 0) > v.epoch().toLong()) {
-            // Someone removed a member and moved the vault to a new key.
+            // Someone removed a member and moved the vault to a new key. Only
+            // an owner or manager whose safety number was compared may do
+            // that, and the core takes the key only together with the vault's
+            // manifest, signed by a verified writer and proving that exact key.
             val grant = newestGrant(api, id)
             val granter = B64.encode(grantGranter(B64.decode(grant)))
-            if (!trusted(o, s, granter)) throw AmanfoldException.BadSignature()
-            o.account.acceptRotation(v, B64.decode(grant), B64.decode(granter))
+            val mayRotate = granter == o.meB64 || (trusted(o, s, granter) && members(api, id).any {
+                it.bool("active") && it.str("public_keys") == granter && Role.of(it.str("role") ?: "reader").canManage
+            })
+            val current = r.str("manifest")
+            if (!mayRotate || current == null) throw AmanfoldException.BadSignature()
+            o.account.acceptRotation(v, B64.decode(grant), B64.decode(granter), B64.decode(current), writers(o, s))
             sv = sv.copy(grant = grant, granter = if (granter == o.meB64) "" else granter)
         }
         val canWrite = Role.of(sv.role).canWrite
