@@ -114,13 +114,11 @@ class SharingTest {
         assertEquals(VaultTag(fam, "Family", VaultKind.Family, Role.Reader), kid.vaultOf(netflix))
         assertTrue(kid.vaultOf(netflix)!!.readOnly)
 
-        // A writer's change reaches everyone who verified the writer.
+        // A writer's change reaches everyone: the vault's signed member list
+        // (from mum, whom the kid verified) names dad as a writer, so the kid
+        // need not compare numbers with dad first.
         dad.create(ItemKind.LOGIN, listOf(FieldInput("title", "Electricity")), fam)
         mum.sync()
-        kid.sync()
-        assertEquals(listOf("Netflix"), titles(kid))
-        assertTrue(kid.sharing().vaults.single().needsVerification)
-        verifyAll(kid, fam)
         kid.sync()
         assertFalse(kid.sharing().vaults.single().needsVerification)
         assertEquals(listOf("Electricity", "Mum's bank", "Netflix"), titles(mum))
@@ -168,12 +166,13 @@ class SharingTest {
         dad.verify(fam, g.accountId, g.fingerprint)
         gran.sync()
         // Gran trusts dad (she compared his number when accepting), so it
-        // opens; mum's changes wait until gran compares mum's number too.
+        // opens. Dad signed the member list that adds her, so she takes the
+        // vault's list and with it mum, the owner: mum's changes come through.
         assertTrue(gran.vaults().any { it.id == fam })
-        assertTrue(gran.sharing().vaults.single().needsVerification)
-        verifyAll(gran, fam)
+        mum.create(ItemKind.LOGIN, listOf(FieldInput("title", "Wifi")), fam)
         gran.sync()
         assertFalse(gran.sharing().vaults.single().needsVerification)
+        assertEquals(listOf("Wifi"), titles(gran))
 
         // A member granted by someone not verified on this device waits.
         val pat = person("pat@example.com")

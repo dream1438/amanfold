@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::error::{ApiError, ApiResult};
 
 /// Schema version this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The current schema, for a new database.
 ///
@@ -113,6 +113,14 @@ CREATE TABLE grants (
     FOREIGN KEY (vault_id, account_id) REFERENCES members(vault_id, account_id) ON DELETE CASCADE
 ) STRICT;
 
+CREATE TABLE member_lists (
+    vault_id BLOB NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+    version  INTEGER NOT NULL CHECK (version >= 1),
+    epoch    INTEGER NOT NULL CHECK (epoch BETWEEN 0 AND 4294967295),  -- key epoch it was made under
+    body     BLOB NOT NULL,          -- SignedMemberList (CBOR), signed by an owner or manager
+    PRIMARY KEY (vault_id, version)
+) STRICT;
+
 CREATE TABLE invites (
     id         BLOB NOT NULL PRIMARY KEY CHECK (length(id) = 16),
     vault_id   BLOB NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
@@ -200,6 +208,18 @@ DROP TABLE v1_waitlist_mail;
     // 2 -> 3: public keys are unique across accounts (S24).
     r#"
 CREATE UNIQUE INDEX IF NOT EXISTS accounts_public_keys ON accounts(public_keys);
+"#,
+    // 3 -> 4: signed member lists (O11, O17). Vaults start without one; the
+    // owner's app publishes the first. (A database upgraded from version 1
+    // already has the table from the current schema.)
+    r#"
+CREATE TABLE IF NOT EXISTS member_lists (
+    vault_id BLOB NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+    version  INTEGER NOT NULL CHECK (version >= 1),
+    epoch    INTEGER NOT NULL CHECK (epoch BETWEEN 0 AND 4294967295),  -- key epoch it was made under
+    body     BLOB NOT NULL,          -- SignedMemberList (CBOR), signed by an owner or manager
+    PRIMARY KEY (vault_id, version)
+) STRICT;
 "#,
 ];
 

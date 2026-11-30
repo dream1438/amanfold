@@ -253,15 +253,12 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(kid.vaultOf(netflix), VaultTag(id: fam, name: "Family", kind: .family, role: .reader))
         XCTAssertTrue(kid.vaultOf(netflix)!.readOnly)
 
-        // A writer's change reaches everyone who verified the writer.
+        // A writer's change reaches every member.
         try await dad.create(.login, [f("title", "Electricity")], in: fam)
         try await mum.sync()
         try await kid.sync()
-        XCTAssertEqual(titles(kid), ["Netflix"])
-        let waitingKid = try await kid.sharing().vaults.first!.needsVerification
-        XCTAssertTrue(waitingKid)
-        try await verifyAll(kid, fam)
-        try await kid.sync()
+        // The vault's signed member list (from mum, whom the kid verified)
+        // names dad as a writer, so the kid need not compare numbers with dad.
         let doneKid = try await kid.sharing().vaults.first!.needsVerification
         XCTAssertFalse(doneKid)
         XCTAssertEqual(titles(mum), ["Electricity", "Mum's bank", "Netflix"])

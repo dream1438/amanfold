@@ -524,6 +524,7 @@ export async function syncNow(): Promise<void> {
     for (const id of [...o.vaults.keys()]) {
       try {
         await syncVault(o, id, api);
+        await startList(o, id, api);
         const row = list.find((v) => v.vault_id === id);
         if (row?.needs_rotation && canManage(stored.vaults[id]?.role ?? "reader")) await rotate(o, id, api);
       } catch (e) {
@@ -568,6 +569,74 @@ function trustedKey(o: Open, stored: StoredAccount, keys: string): boolean {
 
 function writers(o: Open, stored: StoredAccount): Uint8Array[] {
   return [o.me, ...Object.values(stored.contacts).map((c) => fromB64(c.keys))];
+}
+
+/** The vault has a signed member list: from then on it, not the server, says who may write. */
+const listed = (v: LocalVault) => v.memberListVersion() > 0n;
+
+/** Sign the vault's next member list, naming exactly `rows` (everyone with access). */
+function signList(o: Open, vault: LocalVault, rows: { public_keys: string; role: Role }[]): Uint8Array {
+  return o.account.signMemberList(
+    vault,
+    rows.map((m) => fromB64(m.public_keys)),
+    rows.map((m) => m.role),
+  );
+}
+
+/** Take a list the server just accepted from this device. */
+function tookList(vault: LocalVault, list: Uint8Array) {
+  vault.updateMembers([list], vault.memberListVersion() + 1n, []);
+}
+
+async function activeMembers(api: Api, id: string): Promise<MemberRow[]> {
+  const { members } = await api.get<{ members: MemberRow[] }>(`/v1/vaults/${id}/members`);
+  return members.filter((m) => m.active);
+}
+
+interface SyncPage {
+  epoch: number;
+  seq: number;
+  manifest: string | null;
+  records: string[];
+  more?: boolean;
+  next?: string | null;
+  member_lists?: string[];
+  member_list_version?: number;
+}
+
+/**
+ * Everything the server has for a vault since `since`, in pages (so neither
+ * side holds a whole large vault in one answer). If the vault changes
+ * between pages the server answers 409 and the caller starts over.
+ */
+async function fetchSync(api: Api, id: string, since: number, membersSince: bigint): Promise<SyncPage> {
+  const base = `/v1/vaults/${id}/sync?since=${since}&members_since=${membersSince}&paged=true`;
+  const first = await api.get<SyncPage>(base);
+  const records = [...first.records];
+  let page = first;
+  for (let n = 0; page.more && page.next; n++) {
+    if (n > 10_000) fail("TooManyPages");
+    page = await api.get<SyncPage>(`${base}&after=${page.next}&at=${first.seq}`);
+    records.push(...page.records);
+  }
+  return { ...first, records };
+}
+
+/**
+ * A shared vault made before member lists gets its first one from its
+ * owner, naming everyone who has access now (they were checked when they
+ * were given the key). From then on every device holds the vault to it.
+ */
+async function startList(o: Open, id: string, api: Api) {
+  const stored = (await getAccount())!;
+  const sv = stored.vaults[id];
+  const vault = o.vaults.get(id);
+  if (!sv || !vault || id === stored.personalId || sv.role !== "owner" || listed(vault)) return;
+  const list = signList(o, vault, await activeMembers(api, id));
+  await api.post(`/v1/vaults/${id}/member-lists`, { member_list: toB64(list) });
+  tookList(vault, list);
+  sv.cache = toB64(vault.exportCache());
+  await putAccount(stored);
 }
 
 /** Open vaults newly shared with this account; drop ones it left. */
@@ -627,20 +696,24 @@ async function syncOnce(o: Open, id: string, api: Api): Promise<boolean> {
   const sv = stored.vaults[id];
   const vault = o.vaults.get(id);
   if (!sv || !vault) return true;
-  const r = await api.get<{ epoch: number; seq: number; manifest: string | null; records: string[] }>(
-    `/v1/vaults/${id}/sync?since=${sv.seq}`,
-  );
+  const r = await fetchSync(api, id, sv.seq, vault.memberListVersion());
+  // The vault's signed member list first: it decides who may write and who
+  // may hand out a new key. The core refuses a list the server went back
+  // on, left out or made up.
+  vault.updateMembers((r.member_lists ?? []).map(fromB64), BigInt(r.member_list_version ?? 0), writers(o, stored));
   if (r.epoch > vault.epoch()) {
     // Someone removed a member and moved the vault to a new key. Only an
-    // owner or manager whose safety number was compared may do that, and the
-    // core takes the key only together with the vault's manifest, signed by
-    // a verified writer and proving that exact key.
+    // owner or manager may do that (by the vault's signed member list, or
+    // for a vault without one, an owner or manager whose safety number was
+    // compared), and the core takes the key only together with the vault's
+    // manifest, signed by a writer and proving that exact key.
     const grant = await newestGrant(api, id);
     const granter = toB64((await loadCore()).grantGranter(fromB64(grant)));
-    const { members } = await api.get<{ members: MemberRow[] }>(`/v1/vaults/${id}/members`);
+    const members = listed(vault) ? [] : await activeMembers(api, id);
     const mayRotate =
       granter === toB64(o.me) ||
-      members.some((m) => m.active && m.public_keys === granter && canManage(m.role) && trustedKey(o, stored, granter));
+      listed(vault) ||
+      members.some((m) => m.public_keys === granter && canManage(m.role) && trustedKey(o, stored, granter));
     if (!mayRotate || !r.manifest) fail("BadSignature", "new vault key from someone not verified or not a manager");
     o.account.acceptRotation(vault, fromB64(grant), fromB64(granter), fromB64(r.manifest), writers(o, stored));
     sv.grant = grant;
@@ -684,21 +757,24 @@ async function rotate(o: Open, id: string, api: Api) {
   const stored = (await getAccount())!;
   const sv = stored.vaults[id] ?? fail("NotFound");
   const vault = o.vaults.get(id) ?? fail("NotFound");
-  const { members } = await api.get<{ members: MemberRow[] }>(`/v1/vaults/${id}/members`);
+  const members = await activeMembers(api, id);
   const keys = members
-    .filter((m) => m.active)
     .map((m) => (m.account_id === stored.accountId ? toB64(o.me) : stored.contacts[m.account_id]?.keys === m.public_keys ? m.public_keys : undefined));
   if (keys.some((k) => k === undefined)) fail("Unverified", "compare safety numbers with every member first");
   const records = vault.rotateKey();
   try {
     const grants = keys.map((k) => toB64(o.account.grantVault(vault, fromB64(k!))));
     const manifest = vault.signManifest(o.account);
+    // Signed after the new key, so the list proves it.
+    const list = listed(vault) ? signList(o, vault, members) : undefined;
     const r = await api.post<{ epoch: number; seq: number }>(`/v1/vaults/${id}/rotate`, {
       manifest: toB64(manifest),
       records: records.map((s: { record: Uint8Array }) => toB64(s.record)),
       grants,
+      ...(list ? { member_list: toB64(list) } : {}),
     });
     vault.commitAccepted();
+    if (list) tookList(vault, list);
     sv.grant = grants[keys.indexOf(toB64(o.me))]!;
     sv.granter = "";
     sv.seq = r.seq;
@@ -762,8 +838,11 @@ export async function createVault(name: string, kind: "family" | "team") {
   const { o, stored, api } = await apiFor();
   const nv = o.account.createVault();
   const grant = toB64(nv.grant);
-  await api.post("/v1/vaults", { grant });
   const vault = nv.vault;
+  // A shared vault starts its signed member list with just its owner.
+  const list = o.account.signMemberList(vault, [o.me], ["owner"]);
+  await api.post("/v1/vaults", { grant, member_list: toB64(list) });
+  vault.updateMembers([list], 1n, [o.me]);
   const id = vault.id();
   o.vaults.set(id, vault);
   const info = vault.createItem("SecureNote", [
@@ -847,15 +926,47 @@ export async function verify(vaultId: string, accountId: string, fingerprint: st
   const vault = o.vaults.get(vaultId);
   if (sv && vault && !m.active && canManage(sv.role)) {
     const grant = o.account.grantVault(vault, fromB64(m.public_keys));
-    await api.put(`/v1/vaults/${vaultId}/members/${accountId}/grant`, { grant: toB64(grant) });
+    // Adding them to the vault's signed member list makes every other
+    // member's device accept their changes.
+    let list: Uint8Array | undefined;
+    if (listed(vault)) {
+      await syncVault(o, vaultId, api);
+      list = signList(o, vault, [...members.filter((x) => x.active), m]);
+    }
+    await api.put(`/v1/vaults/${vaultId}/members/${accountId}/grant`, {
+      grant: toB64(grant),
+      ...(list ? { member_list: toB64(list) } : {}),
+    });
+    if (list) {
+      tookList(vault, list);
+      sv.cache = toB64(vault.exportCache());
+      await putAccount(stored);
+    }
   }
   // A vault waiting for this person's key can open now.
   void sync().catch(() => undefined);
 }
 
 export async function setRole(vaultId: string, accountId: string, role: Role) {
-  const { api } = await apiFor();
-  await api.put(`/v1/vaults/${vaultId}/members/${accountId}/role`, { role });
+  const { o, stored, api } = await apiFor();
+  const vault = o.vaults.get(vaultId);
+  let list: Uint8Array | undefined;
+  if (vault && listed(vault)) {
+    await syncVault(o, vaultId, api);
+    const rows = await activeMembers(api, vaultId);
+    if (rows.some((m) => m.account_id === accountId)) {
+      list = signList(o, vault, rows.map((m) => (m.account_id === accountId ? { ...m, role } : m)));
+    }
+  }
+  await api.put(`/v1/vaults/${vaultId}/members/${accountId}/role`, { role, ...(list ? { member_list: toB64(list) } : {}) });
+  if (vault && list) {
+    tookList(vault, list);
+    const sv = stored.vaults[vaultId];
+    if (sv) {
+      sv.cache = toB64(vault.exportCache());
+      await putAccount(stored);
+    }
+  }
 }
 
 /** Remove someone, then move the vault to a new key at once. */
@@ -863,6 +974,13 @@ export async function removeMember(vaultId: string, accountId: string) {
   const { o, api } = await apiFor();
   await api.del(`/v1/vaults/${vaultId}/members/${accountId}`);
   await syncVault(o, vaultId, api);
+  // Every device stops trusting them at once, before the new key is out.
+  const vault = o.vaults.get(vaultId);
+  if (vault && listed(vault)) {
+    const list = signList(o, vault, await activeMembers(api, vaultId));
+    await api.post(`/v1/vaults/${vaultId}/member-lists`, { member_list: toB64(list) });
+    tookList(vault, list);
+  }
   await rotate(o, vaultId, api);
 }
 

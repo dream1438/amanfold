@@ -41,6 +41,7 @@ pub mod item;
 pub mod kdf;
 pub mod keys;
 pub mod manifest;
+pub mod members;
 pub mod secret;
 pub mod site;
 pub mod sync;

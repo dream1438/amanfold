@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::{
     AppState, Authed,
     error::{ApiError, ApiResult},
-    now_secs,
+    lists, now_secs,
     store::{self, Role},
     wire::B64,
 };
@@ -216,6 +216,10 @@ fn vault_json(id: &Uuid, row: &store::VaultRow, role: Role, active: bool) -> Val
 pub struct CreateReq {
     /// The owner's grant to itself (from `Account::create_vault`).
     grant: B64,
+    /// The vault's first member list, naming just the owner (from
+    /// `Account::sign_member_list`). Optional for older apps.
+    #[serde(default)]
+    member_list: Option<B64>,
 }
 
 /// `POST /v1/vaults`: create a vault owned by the caller.
@@ -257,6 +261,11 @@ pub async fn create(
                 "INSERT INTO grants (vault_id, account_id, epoch, body) VALUES (?1, ?2, 0, ?3)",
                 params![g.vault_id.as_bytes(), a.account_id.as_bytes(), canon],
             )?;
+            if let Some(l) = &req.member_list {
+                let expected = [(me, Role::Owner)];
+                let (l, lc) = lists::check(&tx, &g.vault_id, &l.0, &me, 0, &expected, 0)?;
+                lists::store(&tx, &g.vault_id, &l, &lc)?;
+            }
             tx.commit()?;
             Ok(g.vault_id)
         })
@@ -318,6 +327,7 @@ pub async fn get(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResult<Js
                 .collect::<Result<Vec<_>, _>>()?;
             let mut v = vault_json(&id, &row, role, active);
             v["grants"] = Value::Array(grants);
+            v["member_list_version"] = json!(lists::version(c, &id)?);
             Ok(v)
         })
         .await?;
@@ -329,10 +339,34 @@ pub async fn get(State(st): St, a: Authed, Path(id): Path<Uuid>) -> ApiResult<Js
 pub struct SyncQuery {
     /// Sequence number this device last synced; 0 or absent for everything.
     since: Option<u64>,
+    /// Member list version this device has; lists newer than it come back.
+    members_since: Option<u64>,
+    /// Ask for one page of records (apps from this version on). Without
+    /// it the whole answer comes at once, as older apps expect.
+    #[serde(default)]
+    paged: bool,
+    /// Next page: the `next` cursor of the previous page.
+    after: Option<Uuid>,
+    /// Next page: the `seq` of the first page. If the vault changed since,
+    /// the answer is `409 conflict` and the device starts over.
+    at: Option<u64>,
 }
 
-/// `GET /v1/vaults/{id}/sync?since=N`: the current signed manifest and every
-/// record written after manifest `N`. Pass both to `LocalVault::sync`.
+/// Most records in one page.
+pub const PAGE_RECORDS: usize = 500;
+/// Page size in record bytes: a page stops after the record that crosses
+/// it, so a page holds at least one record however large.
+pub const PAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// `GET /v1/vaults/{id}/sync?since=N&members_since=V&paged=true`: the
+/// current signed manifest, the records written after manifest `N`, and the
+/// member lists newer than `V`.
+///
+/// Paged: records come in item-id order, at most [`PAGE_RECORDS`] or about
+/// [`PAGE_BYTES`] at a time. While `more` is true, ask again with
+/// `after=<next>&at=<seq>` (same `since`); member lists come only on the
+/// first page. Collect every page, then pass it all to `LocalVault::sync`.
+/// Unpaged (older apps): everything in one answer.
 pub async fn sync(
     State(st): St,
     a: Authed,
@@ -343,22 +377,48 @@ pub async fn sync(
     let v = st
         .read(move |c| {
             let (row, _, _) = require_member(c, &id, &a.account_id, true)?;
+            if q.at.is_some_and(|at| at != row.seq) {
+                return Err(ApiError::Conflict { seq: row.seq });
+            }
+            if q.after.is_some() && (q.at.is_none() || !q.paged) {
+                return Err(ApiError::BadRequest("a next page needs paged=true and at"));
+            }
+            let first = q.after.is_none();
+            let mut records = Vec::new();
+            let mut next = None;
             // Up to date (the common case when a device polls): no records.
-            let records = if since >= row.seq as i64 {
-                Vec::new()
-            } else {
+            if since < row.seq as i64 {
+                let after = q.after.map(|u| u.as_bytes().to_vec()).unwrap_or_default();
                 let mut s = c.prepare_cached(
-                    "SELECT record FROM records WHERE vault_id = ?1 AND seq > ?2 ORDER BY item_id",
+                    "SELECT item_id, record FROM records WHERE vault_id = ?1 AND seq > ?2 AND item_id > ?3 ORDER BY item_id",
                 )?;
-                s.query_map(params![id.as_bytes(), since], |r| Ok(B64(r.get(0)?)))?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            Ok(json!({
+                let mut rows = s.query(params![id.as_bytes(), since, after])?;
+                let mut bytes = 0usize;
+                while let Some(r) = rows.next()? {
+                    if q.paged && (records.len() >= PAGE_RECORDS || bytes >= PAGE_BYTES) {
+                        next = records.last().map(|(id, _): &(Uuid, B64)| *id);
+                        break;
+                    }
+                    let item = store::uuid_col(r.get(0)?);
+                    let rec: Vec<u8> = r.get(1)?;
+                    bytes += rec.len();
+                    records.push((item, B64(rec)));
+                }
+            }
+            let records: Vec<B64> = records.into_iter().map(|(_, r)| r).collect();
+            let mut v = json!({
                 "epoch": row.epoch,
                 "seq": row.seq,
                 "manifest": row.manifest.map(B64),
                 "records": records,
-            }))
+                "more": next.is_some(),
+                "next": next,
+                "member_list_version": lists::version(c, &id)?,
+            });
+            if first {
+                v["member_lists"] = json!(lists::since(c, &id, q.members_since.unwrap_or(0))?);
+            }
+            Ok(v)
         })
         .await?;
     Ok(Json(v))
@@ -524,6 +584,11 @@ pub struct RotateReq {
     /// A new-epoch grant for every remaining member with access, including
     /// the uploader.
     grants: Vec<B64>,
+    /// The vault's next member list, naming exactly the remaining members,
+    /// signed after `LocalVault::rotate_key` so it proves the new key.
+    /// Required once the vault has member lists.
+    #[serde(default)]
+    member_list: Option<B64>,
 }
 
 /// `POST /v1/vaults/{id}/rotate`: replace the vault key after removing a
@@ -536,7 +601,7 @@ pub async fn rotate(
     Json(req): Json<RotateReq>,
 ) -> ApiResult<Json<Value>> {
     charge_upload(&st, &a, &req.manifest, &req.records, &req.grants)?;
-    let (before, (m, canon, uploads, grants)) = prepare(&st, a, id, move |b| {
+    let (before, (m, canon, uploads, grants, list)) = prepare(&st, a, id, move |b| {
         if !b.role.can_manage() {
             return Err(ApiError::Forbidden(
                 "only owners and managers rotate the key",
@@ -571,7 +636,7 @@ pub async fn rotate(
                 return Err(ApiError::BadRequest("two grants for one member"));
             }
         }
-        Ok((m, canon, uploads, grants))
+        Ok((m, canon, uploads, grants, req.member_list))
     })
     .await?;
     let cfg = st.cfg.clone();
@@ -605,6 +670,19 @@ pub async fn rotate(
             }
             if by_account.len() != members.len() {
                 return Err(ApiError::BadRequest("every remaining member needs a new grant"));
+            }
+            match &list {
+                Some(l) => {
+                    let expected = lists::expected_with(&tx, &id, None)?;
+                    let (l, lc) = lists::check(&tx, &id, &l.0, &before.me, new_epoch, &expected, row.seq)?;
+                    lists::store(&tx, &id, &l, &lc)?;
+                }
+                None if lists::version(&tx, &id)? > 0 => {
+                    return Err(ApiError::BadRequest(
+                        "a new member list is needed: update the app",
+                    ));
+                }
+                None => {}
             }
             tx.execute("DELETE FROM records WHERE vault_id = ?1", params![id.as_bytes()])?;
             let seq = m.body.seq;

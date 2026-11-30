@@ -538,6 +538,7 @@ public final class AmanfoldSession: ObservableObject {
                 for id in o.ids {
                     do {
                         try await self.syncVault(o, id, api)
+                        try await self.startList(o, id, api)
                         let row = rows.first { $0.str("vault_id") == id }
                         if row?.bool("needs_rotation") == true, Role.of(try self.stored().vaults[id]?.role).canManage {
                             try await self.rotate(o, id, api)
@@ -588,6 +589,57 @@ public final class AmanfoldSession: ObservableObject {
 
     private func memberRows(_ api: Api, _ vaultId: String) async throws -> [JSON] {
         (try await api.get("/v1/vaults/\(vaultId)/members")["members"] as? [JSON]) ?? []
+    }
+
+    private func activeMembers(_ api: Api, _ vaultId: String) async throws -> [JSON] {
+        try await memberRows(api, vaultId).filter { $0.bool("active") }
+    }
+
+    /// The vault has a signed member list: from then on it, not the server, says who may write.
+    private func listed(_ v: LocalVault) -> Bool { v.memberListVersion() > 0 }
+
+    /// Sign the vault's next member list, naming exactly `rows` (everyone with access).
+    private func signList(_ o: Open, _ v: LocalVault, _ rows: [JSON]) throws -> Data {
+        try o.account.signMemberList(vault: v, members: try rows.map {
+            MemberEntry(publicKeys: try B64.decode(try $0.need("public_keys")), role: try $0.need("role"))
+        })
+    }
+
+    /// Take a list the server just accepted from this device.
+    private func tookList(_ v: LocalVault, _ list: Data) throws {
+        _ = try v.updateMembers(lists: [list], serverVersion: v.memberListVersion() + 1, anchors: [])
+    }
+
+    /// Everything the server has for a vault since `since`, in pages, so
+    /// neither side holds a whole large vault in one answer. If the vault
+    /// changes between pages the server answers 409 and the caller retries.
+    private func fetchSync(_ api: Api, _ id: String, since: Int64, membersSince: UInt64) async throws -> (JSON, [Data]) {
+        let base = "/v1/vaults/\(id)/sync?since=\(since)&members_since=\(membersSince)&paged=true"
+        let first = try await api.get(base)
+        var records: [Data] = []
+        var page = first
+        var n = 0
+        while true {
+            records += try ((page["records"] as? [String]) ?? []).map { try B64.decode($0) }
+            guard page.bool("more"), let next = page.str("next") else { break }
+            n += 1
+            if n > 10_000 { throw ApiError(status: 500, kind: "too_many_pages", message: "too many pages") }
+            page = try await api.get("\(base)&after=\(next)&at=\(first.int64("seq") ?? 0)")
+        }
+        return (first, records)
+    }
+
+    /// A shared vault made before member lists gets its first one from its
+    /// owner, naming everyone who has access now. From then on every device
+    /// holds the vault to it.
+    private func startList(_ o: Open, _ id: String, _ api: Api) async throws {
+        guard var sv = try stored().vaults[id], let v = o.vaults[id] else { return }
+        if id == o.personalId || sv.role != "owner" || listed(v) { return }
+        let list = try signList(o, v, try await activeMembers(api, id))
+        _ = try await api.post("/v1/vaults/\(id)/member-lists", ["member_list": B64.encode(list)])
+        try tookList(v, list)
+        sv.cache = B64.encode(v.exportCache())
+        try putVault(sv)
     }
 
     /// Open vaults newly shared with this account; drop ones it left.
@@ -648,16 +700,25 @@ public final class AmanfoldSession: ObservableObject {
     private func syncOnce(_ o: Open, _ id: String, _ api: Api) async throws {
         let s = try stored()
         guard var sv = s.vaults[id], let v = o.vaults[id] else { return }
-        let r = try await api.get("/v1/vaults/\(id)/sync?since=\(sv.seq)")
+        let (r, records) = try await fetchSync(api, id, since: sv.seq, membersSince: v.memberListVersion())
+        // The vault's signed member list first: it decides who may write and
+        // who may hand out a new key. The core refuses a list the server went
+        // back on, left out or made up.
+        let lists = try ((r["member_lists"] as? [String]) ?? []).map { try B64.decode($0) }
+        _ = try v.updateMembers(
+            lists: lists, serverVersion: UInt64(max(r.int64("member_list_version") ?? 0, 0)), anchors: try writers(o, s)
+        )
         if (r.int64("epoch") ?? 0) > Int64(v.epoch()) {
             // Someone removed a member and moved the vault to a new key. Only
-            // an owner or manager whose safety number was compared may do
-            // that, and the core takes the key only together with the vault's
-            // manifest, signed by a verified writer and proving that exact key.
+            // an owner or manager may do that (by the vault's signed member
+            // list, or for a vault without one, an owner or manager whose
+            // safety number was compared), and the core takes the key only
+            // together with the vault's manifest, signed by a writer and
+            // proving that exact key.
             let grant = try await newestGrant(api, id)
             let granterKeys = try grantGranter(grant: try B64.decode(grant))
             let granter = B64.encode(granterKeys)
-            var mayRotate = granter == o.meB64
+            var mayRotate = granter == o.meB64 || listed(v)
             if !mayRotate && trusted(o, s, granter) {
                 mayRotate = try await memberRows(api, id).contains { m in
                     m.bool("active") && m.str("public_keys") == granter && Role.of(m.str("role")).canManage
@@ -674,7 +735,6 @@ public final class AmanfoldSession: ObservableObject {
         let canWrite = Role.of(sv.role).canWrite
         var pending = sv.pending
         if let manifest = r["manifest"] as? String {
-            let records = try ((r["records"] as? [String]) ?? []).map { try B64.decode($0) }
             for up in try v.sync(manifest: try B64.decode(manifest), changed: records, trustedWriters: try writers(o, s)) where canWrite {
                 pending[up.id] = B64.encode(up.record)
             }
@@ -708,7 +768,8 @@ public final class AmanfoldSession: ObservableObject {
         let s = try stored()
         guard var sv = s.vaults[id], let v = o.vaults[id] else { throw AmanfoldError.NotFound }
         var keys: [String] = []
-        for m in try await memberRows(api, id) where m.bool("active") {
+        let active = try await activeMembers(api, id)
+        for m in active {
             if m.str("account_id") == s.accountId {
                 keys.append(o.meB64)
             } else if let k = m.str("public_keys"), let acct = m.str("account_id"), s.contacts[acct]?.keys == k {
@@ -721,12 +782,17 @@ public final class AmanfoldSession: ObservableObject {
         do {
             let grants = try keys.map { B64.encode(try o.account.grantVault(vault: v, recipientPublicKeys: try B64.decode($0))) }
             let manifest = v.signManifest(author: o.account)
-            let r = try await api.post("/v1/vaults/\(id)/rotate", [
+            // Signed after the new key, so the list proves it.
+            let list = try listed(v) ? signList(o, v, active) : nil
+            var body: JSON = [
                 "manifest": B64.encode(manifest),
                 "records": records.map { B64.encode($0.record) },
                 "grants": grants,
-            ])
+            ]
+            if let list { body["member_list"] = B64.encode(list) }
+            let r = try await api.post("/v1/vaults/\(id)/rotate", body)
             try v.commitAccepted()
+            if let list { try tookList(v, list) }
             sv.grant = grants[keys.firstIndex(of: o.meB64)!]
             sv.granter = ""
             sv.seq = r.int64("seq") ?? sv.seq
@@ -792,8 +858,11 @@ public final class AmanfoldSession: ObservableObject {
             let o = try self.need()
             let nv = try o.account.createVault()
             let grant = B64.encode(nv.grant)
-            _ = try await self.apiNow().post("/v1/vaults", ["grant": grant])
             let v = nv.vault
+            // A shared vault starts its signed member list with just its owner.
+            let list = try o.account.signMemberList(vault: v, members: [MemberEntry(publicKeys: o.me, role: "owner")])
+            _ = try await self.apiNow().post("/v1/vaults", ["grant": grant, "member_list": B64.encode(list)])
+            _ = try v.updateMembers(lists: [list], serverVersion: 1, anchors: [o.me])
             let id = v.id()
             o.vaults[id] = v
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -888,14 +957,52 @@ public final class AmanfoldSession: ObservableObject {
             try self.addContact(accountId, try m.need("email"), keys)
             if let sv = try self.stored().vaults[vaultId], let v = o.vaults[vaultId], !m.bool("active"), Role.of(sv.role).canManage {
                 let grant = try o.account.grantVault(vault: v, recipientPublicKeys: try B64.decode(keys))
-                _ = try await api.put("/v1/vaults/\(vaultId)/members/\(accountId)/grant", ["grant": B64.encode(grant)])
+                // Adding them to the vault's signed member list makes every
+                // other member's device accept their changes.
+                var list: Data?
+                if self.listed(v) {
+                    try await self.syncVault(o, vaultId, api)
+                    list = try self.signList(o, v, try await self.activeMembers(api, vaultId) + [m])
+                }
+                var body: JSON = ["grant": B64.encode(grant)]
+                if let list { body["member_list"] = B64.encode(list) }
+                _ = try await api.put("/v1/vaults/\(vaultId)/members/\(accountId)/grant", body)
+                if let list, var now = try self.stored().vaults[vaultId] {
+                    try self.tookList(v, list)
+                    now.cache = B64.encode(v.exportCache())
+                    try self.putVault(now)
+                }
             }
         }
         try? await sync()
     }
 
     public func setRole(_ vaultId: String, accountId: String, role: Role) async throws {
-        _ = try await apiNow().put("/v1/vaults/\(vaultId)/members/\(accountId)/role", ["role": role.rawValue])
+        try await queue.run { @MainActor in
+            let o = try self.need()
+            let api = try self.apiNow()
+            var list: Data?
+            let v = o.vaults[vaultId]
+            if let v, self.listed(v) {
+                try await self.syncVault(o, vaultId, api)
+                let rows = try await self.activeMembers(api, vaultId)
+                if rows.contains(where: { $0.str("account_id") == accountId }) {
+                    list = try self.signList(o, v, rows.map { m in
+                        var m = m
+                        if m.str("account_id") == accountId { m["role"] = role.rawValue }
+                        return m
+                    })
+                }
+            }
+            var body: JSON = ["role": role.rawValue]
+            if let list { body["member_list"] = B64.encode(list) }
+            _ = try await api.put("/v1/vaults/\(vaultId)/members/\(accountId)/role", body)
+            if let v, let list, var sv = try self.stored().vaults[vaultId] {
+                try self.tookList(v, list)
+                sv.cache = B64.encode(v.exportCache())
+                try self.putVault(sv)
+            }
+        }
     }
 
     /// Remove someone, then move the vault to a new key at once.
@@ -905,6 +1012,12 @@ public final class AmanfoldSession: ObservableObject {
             let api = try self.apiNow()
             _ = try await api.delete("/v1/vaults/\(vaultId)/members/\(accountId)")
             try await self.syncVault(o, vaultId, api)
+            // Every device stops trusting them at once, before the new key is out.
+            if let v = o.vaults[vaultId], self.listed(v) {
+                let list = try self.signList(o, v, try await self.activeMembers(api, vaultId))
+                _ = try await api.post("/v1/vaults/\(vaultId)/member-lists", ["member_list": B64.encode(list)])
+                try self.tookList(v, list)
+            }
             try await self.rotate(o, vaultId, api)
             self.revision += 1
         }

@@ -92,7 +92,9 @@ After each write, the writing device signs a manifest: vault id, key epoch,
 sequence number, and every item id with the SHA-256 digest of its current
 record. On sync, a device:
 
-* accepts only manifests signed by members it trusts (keys from verified grants);
+* accepts only manifests signed by members it trusts: for a shared vault
+  with a signed member list, its owner, managers and writers (see *Signed
+  member lists*); otherwise keys from verified grants;
 * refuses a sequence number lower than the last it accepted (rollback);
 * refuses any downloaded record that is not the exact version listed;
 * refuses if an item listed now, or listed in any manifest it accepted
@@ -105,7 +107,9 @@ record. On sync, a device:
   device has seen one with a proof;
 * moves to a newer vault key from a grant only together with the current
   manifest: signed by a trusted writer, for exactly that epoch, and proving
-  that key. Only grants from the owner or a verified manager are tried (R11).
+  that key. Only grants from an owner or manager of the vault's signed
+  member list (for a vault without one, the owner or a verified manager)
+  are taken (R11).
 
 * refuses a manifest that lists a version of an item it already has but
   does not come with that record (the server hiding someone else's newer
@@ -115,6 +119,48 @@ The server accepts a new manifest only if its sequence number is exactly one
 more than the stored one, which serialises concurrent writers. A device
 records its own manifest as confirmed only after the server accepted it
 (`commit_accepted`), so a refused commit leaves its rollback state untouched.
+
+## Signed member lists
+
+A shared vault's members and roles are a hash chain of signed lists
+(`crates/amanfold-core/src/members.rs`), so devices no longer take the
+server's word for who belongs to a vault (R11, O11, O17). Each list names
+every member with access (public keys and role), the vault's key epoch and
+a version, links to the previous list by digest, carries a key proof (HMAC
+under the vault key of its epoch) and is signed. A device accepts a list
+only if:
+
+* it is the first (version 1) and signed by its one owner, or it follows the
+  list before it: next version, matching digest, same vault and owner, key
+  epoch the same or one newer;
+* its signer is an owner or manager *of the previous list*, and a manager
+  only removes members (never the owner) or adds, removes or changes writers
+  and readers. Managers cannot add or promote managers;
+* when the device has no list yet: the whole chain checks out from the
+  first list, one of the lists is signed by someone it already trusts (its
+  own account, the member who shared the vault with it, or a contact whose
+  safety number it compared), and the lists made under its own vault key
+  prove that key. The server, which has no vault key and no member's
+  signing key, cannot make up a history.
+
+Once a device has a list it refuses a lower version, a missing list or a
+claimed newer one that is not sent. From then on manifests are accepted only
+from the list's owner, managers and writers (readers and removed members are
+refused whatever the server says), a new vault key only from a grant by an
+owner or manager of the list, and only together with a list for that new
+epoch that proves the key. The server checks the same rules, and that each
+list names exactly the members with access with the roles it holds, so an
+honest server's lists match its member table.
+
+Vaults made before lists get their first one from the owner's app on its
+next sync, naming everyone who has access at that moment. That one step
+trusts the server's member table as before (trust on first use); from then
+on changes are signed. Personal vaults have one member and no list.
+
+Left open: a device that has never seen a vault's lists, and whose only
+trusted signer in the chain signed before a manager was removed, could be
+shown a fork made by that manager together with the server (the "fork"
+variant of the freeze in O1). Devices that already saw the removal refuse it.
 
 ## App bindings (milestone 3)
 
@@ -418,12 +464,12 @@ Fixed 2026-11-30 (second pass, approved by eslam):
 
 | # | Issue | Severity | Plan |
 | --- | --- | --- | --- |
-| R11 | **Rotation trust (narrowed).** `rekey`/`accept_rotation` accepted any higher epoch from any member's signature, so a member, with a misbehaving server, could pre-plant a far-future key and keep reading after removal. | Medium (shared vaults) | Fixed: a new key is taken only with the vault's current manifest, signed by a trusted writer, for exactly that epoch and with a key proof made with that key; apps try only grants from themselves or an owner or verified manager. **Still open:** which contacts count as trusted writers, and their roles, come from the server's member list, so a server colluding with a removed member who stays a verified contact can still serve that member's manifest. Closing that needs the signed membership log (O11/O17). |
+| R11 | **Rotation trust.** `rekey`/`accept_rotation` accepted any higher epoch from any member's signature, so a member, with a misbehaving server, could pre-plant a far-future key and keep reading after removal. | Medium (shared vaults) | Fixed: a new key is taken only with the vault's current manifest, signed by a trusted writer, for exactly that epoch and with a key proof made with that key; apps try only grants from themselves or an owner or verified manager. ~~Still open: trusted writers and their roles came from the server's member list.~~ **Closed** by signed member lists (see *Signed member lists*): writers and managers come from a signed chain the server cannot change, so a removed member is refused on every device that has seen the removal, even with a colluding server and while still a verified contact. |
 | ~~R12~~ | **Fixed 2026-11-29 (S1).** Future timestamps pin fields: merge trusts remote HLC timestamps, so a member (or a badly wrong clock) can make a field or the trash flag win forever, even after removal. | Medium (shared vaults) | Reject or clamp remote timestamps beyond the drift limit when merging; local edits always order after the stored version. |
 | ~~R13~~ | **Fixed 2026-11-29 (S2).** One bad record blocks sync for every member (for example an item id reused with another kind). | Medium (availability) | Validate all records before applying; quarantine unmergeable records instead of failing the sync. |
 | R14 | **Manifests did not prove the signer holds the current vault key.** | Low | Fixed: each manifest carries an HMAC-SHA256 of its body under a key derived (HKDF) from the vault key, vault id and epoch; devices check it and, once they have seen one, refuse manifests without it. |
 | R16 | **Phishing check missed brand-in-subdomain** (`paypal.com.evil.io`). | Low | Fixed: the look-alike check (all apps share it from the core) also flags the whole saved site anywhere in another site's subdomains (`paypal.com.evil.io`, `www-paypal-com.evil.io`, with homoglyphs folded) and a brand of five or more letters as a subdomain label or hyphenated word in one (`paypal.evil.io`, `paypal-login.evil.io`). A look-alike page already refuses "fill anyway" outright. |
-| R17 | **Server load and targeted lock-out.** One database lock held while parsing large commits; `sync` from zero builds the whole vault in memory; no per-account storage quota. Anyone could lock an account out by failing logins for its email. | Low | Fixed: parsing before the lock and storage quotas (PR #18); login limits are now per email and client address (10 per 15 minutes), with a looser per-email cap from everywhere (50), and a successful login refunds its attempts. **Still open:** paging `sync` needs client changes. |
+| R17 | **Server load and targeted lock-out.** One database lock held while parsing large commits; `sync` from zero builds the whole vault in memory; no per-account storage quota. Anyone could lock an account out by failing logins for its email. | Low | Fixed: parsing before the lock and storage quotas (PR #18); login limits are now per email and client address (10 per 15 minutes), with a looser per-email cap from everywhere (50), and a successful login refunds its attempts. ~~Still open: paging `sync`.~~ **Fixed:** `sync` comes in pages of 500 records or about 2 MiB (`paged=true`, with a cursor and the first page's `seq`, `409` if the vault changes in between); every app pages. Unpaged answers remain for apps from before paging, bounded by the 40 MiB vault limit. |
 | R18 | **Copied secrets were rarely cleared** (only if the popup stayed open 30 s). Card frame confirmation was bound only to the frame id. | Low | Fixed: the background empties the clipboard 30 s after a copy (Chrome: offscreen document); a yes for a card frame is bound to that frame's document id (or, without one, the frame id and exact address), so it does not carry over when the frame navigates. |
 
 ## Security and data-leak review (2026-11-29)
@@ -560,13 +606,13 @@ Open, to be addressed in later milestones:
 | O8 | **Passkey private keys** are stored as an ordinary concealed field. | Low | Dedicated passkey type with CXF (FIDO Credential Exchange) import/export. |
 | O9 | **No fuzzing harness yet**, only property tests. | Low | `cargo-fuzz` targets for CBOR decode, TOTP URI parse, Secret Key parse, OPAQUE messages. |
 | O10 | **Dependency advisory RUSTSEC-2026-0387** (crypto-bigint 0.5 timing). Pulled in only as a trait dependency of `elliptic-curve` 0.13 via `opaque-ke`. Our Ristretto255 suite uses curve25519-dalek arithmetic; the only `elliptic-curve` code on that path is SHA-512 message expansion. Not reachable; ignored in `.cargo/audit.toml` with this reason. Also flagged (warning only): RUSTSEC-2026-0374, `basic-toml` unmaintained, used by UniFFI's template engine at build time to read `uniffi.toml`; not in the code apps run. | Low | Upgrade when `opaque-ke` moves to `elliptic-curve` 0.14, and UniFFI off `basic-toml`. |
-| O11 | **Manifest writers.** Any member in `trusted_writers` can sign a manifest. Removing a member must also remove them from every device's trusted list, which needs the membership list itself to be signed. | Medium (families/Teams) | Signed membership log per vault (with O2). |
+| O11 | ~~Manifest writers.~~ **Fixed** by signed member lists: only the list's owner, managers and writers sign manifests, and removing a member removes them from every device's list. | | Record signatures for read-only roles stay with O2. |
 | O12 | **Release builds abort on panic** (`panic = "abort"`), so a bug that panics inside the core closes the app instead of returning an error. Chosen so a panic can never leave half-updated secret state behind; property tests cover hostile input. | Low | Fuzzing (O9). |
 | O13 | **Cache across a rotation** opens only with the old grant; apps must open with the old grant and then call `accept_rotation`, or the rollback state for that vault restarts. The server keeps every epoch's grant for current members, so the old one stays available. | Low | Document in app integration guide; keep last grant locally. |
 | O14 | **Server state in one process.** Rate limits, pending logins and challenges are in memory; a restart clears them, and several server instances would each count separately. | Low (beta) | Shared store (Redis) and Postgres before scaling out. |
 | O15 | **Metadata.** The server sees emails, item counts and padded sizes, sync times and the sharing graph. | Low | Document in the privacy policy; consider per-vault item-count padding. |
 | O16 | **Deleting an owner's account deletes shared vaults** it owns, including family vaults, because there is no ownership transfer yet. | Medium (families) | Ownership transfer to a manager before deletion. |
-| O17 | **Rotation by a manager.** After a manager rotates, other members receive a grant signed by the manager; apps must treat verified managers as trusted granters (part of O11's signed membership log). | Medium (Teams) | With O11. |
+| O17 | ~~Rotation by a manager.~~ **Fixed** by signed member lists: a grant for a new epoch is taken from any owner or manager in the vault's list, whether or not this person compared safety numbers with them. | | |
 | O18 | **Dependency review for the server** (axum, rusqlite with bundled SQLite, lettre with rustls) runs in CI's `cargo audit`; not yet reviewed by hand. | Low | Review before launch. |
 
 ## Out of scope

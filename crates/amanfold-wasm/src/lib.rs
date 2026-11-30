@@ -405,6 +405,27 @@ impl Account {
             )
             .map_err(err)
     }
+    /// Sign the vault's next member list: `keys[i]` has role `roles[i]`.
+    #[wasm_bindgen(js_name = signMemberList)]
+    pub fn sign_member_list(
+        &self,
+        vault: &LocalVault,
+        keys: Array,
+        roles: Vec<String>,
+    ) -> JsResult<Vec<u8>> {
+        let keys = byte_list(keys)?;
+        if keys.len() != roles.len() {
+            return Err(bad_input("one role per member"));
+        }
+        let members = keys
+            .into_iter()
+            .zip(roles)
+            .map(|(public_keys, role)| ffi::MemberEntry { public_keys, role })
+            .collect();
+        self.0
+            .sign_member_list(vault.0.clone(), members)
+            .map_err(err)
+    }
     /// Turn on quick unlock for this browser session.
     #[wasm_bindgen(js_name = enableQuickUnlock)]
     pub fn enable_quick_unlock(&self) -> JsResult<QuickUnlock> {
@@ -509,6 +530,28 @@ impl LocalVault {
             .sync(manifest, byte_list(changed)?, byte_list(trusted_writers)?)
             .map(saved_list)
             .map_err(err)
+    }
+    /// Version of the newest signed member list taken (0: none yet).
+    #[wasm_bindgen(js_name = memberListVersion)]
+    pub fn member_list_version(&self) -> u64 {
+        self.0.member_list_version()
+    }
+    /// Take signed member lists from a sync (before `sync`).
+    #[wasm_bindgen(js_name = updateMembers)]
+    pub fn update_members(
+        &self,
+        lists: Array,
+        server_version: u64,
+        anchors: Array,
+    ) -> JsResult<bool> {
+        self.0
+            .update_members(byte_list(lists)?, server_version, byte_list(anchors)?)
+            .map_err(err)
+    }
+    /// The role the signed member list gives these keys, if any.
+    #[wasm_bindgen(js_name = memberRole)]
+    pub fn member_role(&self, public_keys: Vec<u8>) -> JsResult<Option<String>> {
+        self.0.member_role(public_keys).map_err(err)
     }
     /// Items sync set aside because they could not be read or merged.
     #[wasm_bindgen(js_name = quarantinedCount)]
