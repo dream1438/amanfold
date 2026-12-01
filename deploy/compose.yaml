@@ -105,6 +105,10 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       BACKUP_PING_URL: ${BACKUP_PING_URL:-}
       BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-17 * * * *}
+      # Google Drive (rclone backend) allows only a few requests per second;
+      # keep rclone under that so backups don't fail with "Quota exceeded".
+      RCLONE_TPSLIMIT: ${RCLONE_TPSLIMIT:-8}
+      RCLONE_DRIVE_PACER_MIN_SLEEP: ${RCLONE_DRIVE_PACER_MIN_SLEEP:-200ms}
     secrets:
       - amanfold
       - restic

@@ -18,9 +18,14 @@ cp /run/secrets/amanfold "$work/amanfold-secrets.json"
 
 restic snapshots >/dev/null 2>&1 || restic init
 restic backup --host amanfold --tag hourly "$work"
-restic forget --host amanfold --keep-hourly 48 --keep-daily 30 --keep-weekly 12 --keep-monthly 24 --prune
+restic forget --host amanfold --keep-hourly 48 --keep-daily 30 --keep-weekly 12 --keep-monthly 24
+# Pruning (deleting unused data) makes many storage requests at once, which
+# trips rate limits such as Google Drive's, so do it once a day at 04:xx.
 # Read back a sample of the data every day at 03:xx.
-[ "$(date +%H)" = "03" ] && restic check --read-data-subset=5%
+case "$(date +%H)" in
+  03) restic check --read-data-subset=5% ;;
+  04) restic prune ;;
+esac
 
 rm -rf "$work"
 trap - EXIT
