@@ -22,7 +22,8 @@ Status: ✅ done · 🔧 in a pull request · ⏳ waiting on the owner · ⬜ no
 | --- | --- | --- |
 | 🔧 | Privacy notice covers the apps, extension, accounts and sync, not only the website | PR |
 | 🔧 | Terms of service (`/terms/`, English and Arabic) | PR |
-| ⏳ | Operator name (person or company) and governing-law country filled into `LEGAL` in `website/build.py`; CI fails until they are | Owner |
+| ✅ | Operator (the owner's Dubai LLC, from its trade licence) and governing law (Dubai / UAE) filled into `LEGAL` in `website/build.py` | Done |
+| ⏳ | Trade licence lists trading activities only; ask the Dubai Department of Economy and Tourism about adding an IT / online services activity before charging for subscriptions | Owner |
 | ⬜ | Native Arabic review of the legal and support pages | Owner or a reviewer they choose |
 | ⬜ | Optional: a lawyer reads the terms and privacy notice | Owner |
 

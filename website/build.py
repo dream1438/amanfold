@@ -33,11 +33,20 @@ REVIEW = GITHUB + "/blob/main/docs/SECURITY.md"
 REPORT = GITHUB + "/security/advisories/new"
 ISSUES = GITHUB + "/issues"
 SUPPORT = "support@amanfold.com"
-# Who runs the service and whose law governs the terms. Filled in by the
-# owner before launch; CI fails while either still says TO FILL.
+# Who runs the service and whose law governs the terms, as on the Dubai
+# trade licence (name, emirate and licence number only). Raw HTML, so
+# escape "&". CI fails if either ever says TO FILL.
 LEGAL = {
-    "en": {"operator": "TO FILL: operator name", "law": "TO FILL: country"},
-    "ar": {"operator": "TO FILL: operator name", "law": "TO FILL: country"},
+    "en": {
+        "operator": "ICONA SMART MACHINES &amp; SPARE PARTS TRADING CO. L.L.C, a limited liability "
+        "company registered in Dubai, United Arab Emirates (Dubai licence no. 1102770)",
+        "law": "the Emirate of Dubai and the applicable federal laws of the United Arab Emirates",
+    },
+    "ar": {
+        "operator": "أيقونة تجارة الأجهزة الذكية وقطع غيارها ذ.م.م، وهي شركة ذات مسؤولية محدودة "
+        "مسجّلة في دبي، الإمارات العربية المتحدة (رخصة دبي رقم 1102770)",
+        "law": "إمارة دبي والقوانين الاتحادية المعمول بها في دولة الإمارات العربية المتحدة",
+    },
 }
 PREVIEW = "--preview" in sys.argv
 
