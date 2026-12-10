@@ -28,7 +28,7 @@ EN = {
     "footer_source": "Source code",
     "footer_report": "Report a security issue",
     "footer_status": "Beta. Not yet independently audited.",
-    "footer_copy": "© 2026 Amanfold. Code under the Apache License 2.0.",
+    "footer_copy": "© 2026 ICONA SMART MACHINES &amp; SPARE PARTS TRADING CO. L.L.C, Dubai, UAE. Amanfold code is under the Apache License 2.0.",
     # ---- home -------------------------------------------------------------
     "home_title": "Amanfold: open-source password and card manager",
     "home_desc": "Open-source, zero-knowledge manager for passwords, payment cards and sign-in codes, for individuals, families and teams. Free on unlimited devices.",
@@ -259,7 +259,7 @@ AR = {
     "footer_source": "الشيفرة المصدرية",
     "footer_report": "الإبلاغ عن ثغرة أمنية",
     "footer_status": "نسخة تجريبية. لم تخضع بعد لتدقيق أمني مستقل.",
-    "footer_copy": "© 2026 أمان فولد. الشيفرة مرخّصة بموجب رخصة أباتشي 2.0.",
+    "footer_copy": "© 2026 أيقونة تجارة الأجهزة الذكية وقطع غيارها ذ.م.م، دبي، الإمارات العربية المتحدة. شيفرة أمان فولد مرخّصة بموجب رخصة أباتشي 2.0.",
     "home_title": "أمان فولد: مدير كلمات المرور والبطاقات مفتوح المصدر",
     "home_desc": "مدير مفتوح المصدر لا يطّلع على بياناتك، يحفظ كلمات المرور وبطاقات الدفع ورموز الدخول للأفراد والعائلات والفرق. مجاني على عدد غير محدود من الأجهزة.",
     "og_image_alt": "شعار أمان فولد وعبارة: كل ما تحفظه، مطويٌّ بأمان.",
