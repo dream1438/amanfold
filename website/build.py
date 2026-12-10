@@ -31,6 +31,14 @@ API = "https://api.amanfold.com"
 GITHUB = "https://github.com/dream1438/amanfold"
 REVIEW = GITHUB + "/blob/main/docs/SECURITY.md"
 REPORT = GITHUB + "/security/advisories/new"
+ISSUES = GITHUB + "/issues"
+SUPPORT = "support@amanfold.com"
+# Who runs the service and whose law governs the terms. Filled in by the
+# owner before launch; CI fails while either still says TO FILL.
+LEGAL = {
+    "en": {"operator": "TO FILL: operator name", "law": "TO FILL: country"},
+    "ar": {"operator": "TO FILL: operator name", "law": "TO FILL: country"},
+}
 PREVIEW = "--preview" in sys.argv
 
 # page id -> path inside a language root ("" = home)
@@ -38,6 +46,8 @@ PAGES = {
     "home": "",
     "security": "security/",
     "privacy": "privacy/",
+    "terms": "terms/",
+    "support": "support/",
     "confirm": "beta/confirm/",
     "leave": "beta/leave/",
 }
@@ -256,6 +266,8 @@ def layout(t, page, frm, title, desc, body, *, robots="index,follow", body_class
       <ul>
         <li><a href="{href(t, "security", frm)}">{t["footer_security"]}</a></li>
         <li><a href="{href(t, "privacy", frm)}">{t["footer_privacy"]}</a></li>
+        <li><a href="{href(t, "terms", frm)}">{t["footer_terms"]}</a></li>
+        <li><a href="{href(t, "support", frm)}">{t["footer_support"]}</a></li>
         <li><a href="{GITHUB}" rel="noopener">{t["footer_source"]}</a></li>
         <li><a href="{REPORT}" rel="noopener">{t["footer_report"]}</a></li>
       </ul>
@@ -588,20 +600,39 @@ def security(t, frm):
 # ---------------------------------------------------------------------------
 
 
-def privacy(t, frm):
+def fill(t, frm, text):
+    return text.format(
+        operator=LEGAL[t["lang"]]["operator"],
+        law=LEGAL[t["lang"]]["law"],
+        support=SUPPORT,
+        support_url=href(t, "support", frm),
+        security_url=href(t, "security", frm),
+        issues_url=ISSUES,
+    )
+
+
+SECTION_IDS = {"support": {4: "delete"}}
+
+
+def doc_page(t, frm, page, key, crumb, lead_link=""):
+    """A plain reading page built from t[key + "_sections"]."""
     parts = []
-    for i in range(1, 7):
-        p = f"<p>{t[f'priv_{i}_p']}</p>"
-        if i == 2:
-            p += "<ul class=\"bul\">" + "".join(f"<li>{x}</li>" for x in items(t["priv_2_list"])) + "</ul>"
-            p += f"<p>{t['priv_2_p2']}</p>"
-        parts.append(f"<section><h2>{t[f'priv_{i}_h']}</h2>{p}</section>")
+    for i, (h, blocks) in enumerate(t[key + "_sections"]):
+        inner = ""
+        for b in blocks:
+            if isinstance(b, list):
+                inner += '<ul class="bul">' + "".join(f"<li>{fill(t, frm, x)}</li>" for x in b) + "</ul>"
+            else:
+                inner += f"<p>{fill(t, frm, b)}</p>"
+        sid = SECTION_IDS.get(page, {}).get(i, f"s{i + 1}")
+        parts.append(f'<section id="{sid}"><h2>{h}</h2>{inner}</section>')
+    updated = f'<p class="muted small">{t[key + "_updated"]}</p>' if key + "_updated" in t else ""
     body = f"""
 <section class="page-head">
   <div class="wrap narrow">
-    <h1>{t["priv_h1"]}</h1>
-    <p class="muted small">{t["priv_updated"]}</p>
-    <p class="lead">{t["priv_lead"]} <a href="{href(t, "security", frm)}">{t["read_security"]}</a></p>
+    <h1>{t[key + "_h1"]}</h1>
+    {updated}
+    <p class="lead">{t[key + "_lead"]}{lead_link}</p>
   </div>
 </section>
 <div class="wrap narrow"><article class="doc">{"".join(parts)}</article></div>
@@ -610,16 +641,29 @@ def privacy(t, frm):
         org_ld(),
         {
             "@type": "WebPage",
-            "@id": page_url(t, "privacy") + "#page",
-            "url": page_url(t, "privacy"),
-            "name": t["priv_title"],
-            "description": t["priv_desc"],
+            "@id": page_url(t, page) + "#page",
+            "url": page_url(t, page),
+            "name": t[key + "_title"],
+            "description": t[key + "_desc"],
             "inLanguage": t["lang"],
             "publisher": {"@id": SITE + "/#org"},
         },
-        crumbs_ld(t, "privacy", t["footer_privacy"]),
+        crumbs_ld(t, page, crumb),
     ]
-    return layout(t, "privacy", frm, t["priv_title"] + " · Amanfold", t["priv_desc"], body, ld=ld)
+    return layout(t, page, frm, t[key + "_title"] + " · Amanfold", t[key + "_desc"], body, ld=ld)
+
+
+def privacy(t, frm):
+    link = f' <a href="{href(t, "security", frm)}">{t["read_security"]}</a>'
+    return doc_page(t, frm, "privacy", "priv", t["footer_privacy"], link)
+
+
+def terms(t, frm):
+    return doc_page(t, frm, "terms", "terms", t["footer_terms"])
+
+
+def support(t, frm):
+    return doc_page(t, frm, "support", "help", t["footer_support"])
 
 
 def status_page(t, frm, page, title, inner, action):
@@ -707,7 +751,15 @@ def main():
     if OUT.exists():
         shutil.rmtree(OUT)
     OUT.mkdir()
-    builders = {"home": home, "security": security, "privacy": privacy, "confirm": confirm, "leave": leave}
+    builders = {
+        "home": home,
+        "security": security,
+        "privacy": privacy,
+        "terms": terms,
+        "support": support,
+        "confirm": confirm,
+        "leave": leave,
+    }
     for t in (EN, AR):
         for page, path in PAGES.items():
             rel = lang_root(t) + path + "index.html"
@@ -777,7 +829,7 @@ def main():
     urls = "".join(
         f"\n<url><loc>{SITE}/{lang_root(t)}{PAGES[p]}</loc>{alternates(p)}</url>"
         for t in (EN, AR)
-        for p in ("home", "security", "privacy")
+        for p in ("home", "security", "privacy", "terms", "support")
     )
     write(
         "sitemap.xml",
