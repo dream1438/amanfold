@@ -103,7 +103,11 @@ send `Authorization: Bearer <base64url token>`. Errors are
 
 1. `POST /v1/signup/email {email}` → `202`. Mails an 8-digit code (15
    minutes, 5 tries). If the address already has an account, its owner gets
-   a notice instead; the answer is the same.
+   a notice instead; the answer is the same. When sign-up is invite-only
+   (`AMANFOLD_SIGNUP=invite`) and the address has neither an invitation nor
+   an account: `403 {error: "forbidden", message: "not_invited"}`; `start`
+   and `finish` refuse it the same way. A successful sign-up uses up the
+   invitation.
 2. App: `createAccount(password)`.
 3. `POST /v1/signup/start {email, code, account_id, request}` → `{response}`,
    where `request = registration.request()`.
@@ -248,7 +252,7 @@ are the only ones that answer CORS preflights, and only for the origins in
 ### Server info
 
 `GET /v1/server` → `{server_identity, opaque_public_key, format, version,
-email_verification}`. Production apps ship the OPAQUE public key pinned; this
+email_verification, signup}` (`signup`: `"open"` or `"invite"`). Production apps ship the OPAQUE public key pinned; this
 endpoint is for checks and for self-hosted servers.
 
 ## Running it

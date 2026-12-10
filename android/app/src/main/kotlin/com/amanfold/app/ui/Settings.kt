@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
@@ -76,6 +77,7 @@ fun SettingsScreen(onBack: () -> Unit) {
     var quick by remember { mutableStateOf(app.vault.hasQuickUnlock && app.quickKeys.hasKey()) }
     var autofillOn by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<Throwable?>(null) }
 
@@ -157,6 +159,18 @@ fun SettingsScreen(onBack: () -> Unit) {
             TextButton(onClick = { confirmSignOut = true }) {
                 Text(stringResource(R.string.sign_out), color = MaterialTheme.colorScheme.error)
             }
+            TextButton(onClick = { confirmDelete = true }) {
+                Text(stringResource(R.string.delete_account), color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        Section(stringResource(R.string.help_privacy)) {
+            val lang = if (activity.resources.configuration.locales[0].language == "ar") "ar/" else ""
+            for ((label, path) in listOf(R.string.support to "support/", R.string.privacy_notice to "privacy/", R.string.terms to "terms/")) {
+                TextButton(onClick = {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://amanfold.com/$lang$path")))
+                }) { Text(stringResource(label)) }
+            }
         }
 
         Banner(stringResource(R.string.beta_note))
@@ -182,6 +196,48 @@ fun SettingsScreen(onBack: () -> Unit) {
                 }) { Text(stringResource(R.string.sign_out)) }
             },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    if (confirmDelete) {
+        val email = app.vault.accountInfo()?.first.orEmpty()
+        var typed by remember { mutableStateOf("") }
+        var deleting by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<Throwable?>(null) }
+        AlertDialog(
+            onDismissRequest = { if (!deleting) confirmDelete = false },
+            title = { Text(stringResource(R.string.delete_account)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(stringResource(R.string.delete_account_body))
+                    Field(typed, { typed = it }, stringResource(R.string.delete_account_type), keyboard = KeyboardType.Email, autoCorrect = false)
+                    error?.let { Banner(errorText(it), danger = true) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting && email.isNotEmpty() && typed.trim().equals(email, ignoreCase = true),
+                    onClick = {
+                        deleting = true
+                        error = null
+                        scope.launch {
+                            try {
+                                app.vault.deleteAccount()
+                                disableQuickUnlock(activity)
+                                app.prefs.clearAccountState()
+                                confirmDelete = false
+                            } catch (e: Throwable) {
+                                error = e
+                            } finally {
+                                deleting = false
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(if (deleting) R.string.working else R.string.delete_account), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(enabled = !deleting, onClick = { confirmDelete = false }) { Text(stringResource(R.string.cancel)) } },
         )
     }
 }

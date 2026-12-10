@@ -256,6 +256,10 @@ async function handle(req: Req): Promise<unknown> {
     case "signout":
       captured.clear();
       return s.signout();
+    case "deleteAccount":
+      await s.deleteAccount();
+      captured.clear();
+      return;
     case "sync":
       return s.syncNow();
     case "items":

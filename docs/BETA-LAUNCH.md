@@ -42,6 +42,7 @@ Status: ✅ done · 🔧 in a pull request · ⏳ waiting on the owner · ⬜ no
 | ✅ | Waitlist with double opt-in on amanfold.com | — |
 | 🔧 | Invite-only sign-up mode, so only invited waitlist addresses can create accounts while the beta grows in waves | PR |
 | 🔧 | `amanfold-server waitlist invite` sends "you're in" emails in batches (English or Arabic, with store links) | PR |
+| ⬜ | A "Get Amanfold" page with the store links, for the invitation email button (`AMANFOLD_INVITE_URL`) | PR, after store approval |
 | ⬜ | Update the website FAQ and devices copy once the apps are installable (agreed 2026-11-29) | PR, after store approval |
 
 ## 5. Release builds
@@ -49,6 +50,7 @@ Status: ✅ done · 🔧 in a pull request · ⏳ waiting on the owner · ⬜ no
 | | Item | Who |
 | --- | --- | --- |
 | 🔧 | Release workflow: on a `v*` tag, build the extension zips (Chrome, Edge, Firefox), Android App Bundle and server image, and attach them to a GitHub release | PR |
+| 🔧 | Android targets API 36 (Google Play requirement since 31 August 2026) and native libraries are 16 KB aligned | PR |
 | ⏳ | Android upload key: create it once, add it to the repository secrets (steps in `docs/RELEASE.md`) | Owner |
 | ⏳ | Apple Developer team ID and App Store Connect API key, for signed iOS and Safari builds | Owner |
 | ⬜ | Real-device testing on at least one Android phone and one iPhone (security item A1) | Owner |
@@ -58,6 +60,7 @@ Status: ✅ done · 🔧 in a pull request · ⏳ waiting on the owner · ⬜ no
 | | Item | Who |
 | --- | --- | --- |
 | 🔧 | Store listing text, permission justifications and privacy/data-safety answers, English and Arabic (`docs/STORE-LISTINGS.md`) | PR |
+| 🔧 | Firefox data-collection declaration: email and encrypted vault are sent to our server (was "none") | PR |
 | ✅ | Extension screenshots (project files: `extension-screenshots/`) | — |
 | ⬜ | Phone screenshots for Play and the App Store (from CI emulator runs) | PR |
 | ⏳ | Google Play Console account ($25 once) | Owner |

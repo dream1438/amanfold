@@ -366,7 +366,16 @@ Amanfold to its own server before leaving beta.
 | Backups | `docker compose exec backup restic snapshots` |
 | Restore | `sh scripts/restore.sh` (list), `sh scripts/restore.sh latest` |
 | Pin an exact build | set `AMANFOLD_IMAGE=ghcr.io/dream1438/amanfold-server@sha256:<digest>` in `.env` (the digest is on the workflow run's summary page), then `docker compose up -d` |
+| Invitation counts | `docker compose exec server amanfold-server invite status` |
+| Invite the next 50 from the waitlist | `docker compose exec server amanfold-server invite waitlist 50` (add `--dry-run` first to see who) |
+| Invite one address (a friend, a store reviewer) | `docker compose exec server amanfold-server invite add someone@example.com` (add `ar` for an Arabic email) |
+| Delete an account for someone who cannot sign in | after they confirm from that address: `docker compose exec server amanfold-server account delete someone@example.com --yes` |
 | Check an image is genuine | on your computer: `gh attestation verify oci://ghcr.io/dream1438/amanfold-server:latest -R dream1438/amanfold`. It proves the image was built by this repository's workflow from `main`. |
+
+Sign-up is invite-only while `AMANFOLD_SIGNUP=invite` (the default in
+`compose.yaml`). Grow the beta in waves: invite a batch, watch CPU and
+memory (`docker stats`) for a day or two, then invite the next. Set
+`AMANFOLD_SIGNUP=open` and run `docker compose up -d` to let anyone in.
 
 Ubuntu installs security updates every night and reboots at 04:00 server
 time when a kernel update needs it; the containers come back on their own.

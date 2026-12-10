@@ -183,6 +183,7 @@ export type Req =
   | { type: "unlock"; password: string }
   | { type: "lock" }
   | { type: "signout" }
+  | { type: "deleteAccount" }
   | { type: "sync" }
   | { type: "items"; trashed?: boolean }
   | { type: "item"; id: string }

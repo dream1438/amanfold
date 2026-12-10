@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var autofillOn: Bool?
     @State private var biometrics = false
     @State private var confirmSignOut = false
+    @State private var confirmDelete = false
     @State private var error: String?
     @State private var syncing = false
 
@@ -64,9 +65,15 @@ struct SettingsView: View {
                     .disabled(syncing)
                     if let error { Banner(error, danger: true) }
                     Button(L("sign_out"), role: .destructive) { confirmSignOut = true }
+                    Button(L("delete_account"), role: .destructive) { confirmDelete = true }
                 }
                 Section {
                     NavigationLink(L("generator")) { GeneratorView(onUse: nil) }
+                }
+                Section(L("help_privacy")) {
+                    Link(L("support"), destination: siteURL("support/"))
+                    Link(L("privacy_notice"), destination: siteURL("privacy/"))
+                    Link(L("terms"), destination: siteURL("terms/"))
                 }
                 Section {
                     HStack {
@@ -89,9 +96,22 @@ struct SettingsView: View {
                     Task { await session.signout() }
                 }
             }
+            .sheet(isPresented: $confirmDelete) {
+                DeleteAccountView(email: session.accountInfo?.email ?? "") {
+                    session.turnOffBiometrics()
+                    offered = false
+                    dismiss()
+                }
+                .environmentObject(session)
+            }
             .task { await refresh() }
             .onChange(of: phase) { _, p in if p == .active { Task { await refresh() } } }
         }
+    }
+
+    private func siteURL(_ path: String) -> URL {
+        let ar = Locale.current.language.languageCode?.identifier == "ar"
+        return URL(string: "https://amanfold.com/" + (ar ? "ar/" : "") + path)!
     }
 
     private var appVersion: String {
@@ -120,6 +140,53 @@ struct SettingsView: View {
             }
         } else {
             session.turnOffBiometrics()
+        }
+    }
+}
+
+/// Deleting the account: the user types their email address to confirm.
+struct DeleteAccountView: View {
+    let email: String
+    let onDeleted: () -> Void
+    @EnvironmentObject var session: AmanfoldSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var typed = ""
+    @State private var deleting = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(L("delete_account_body"))
+                    TextField(L("delete_account_type"), text: $typed)
+                        .textContentType(.emailAddress)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if let error { Banner(error, danger: true) }
+                }
+                Section {
+                    Button(deleting ? L("working") : L("delete_account"), role: .destructive) {
+                        deleting = true
+                        error = nil
+                        Task {
+                            do {
+                                try await session.deleteAccount()
+                                dismiss()
+                                onDeleted()
+                            } catch {
+                                self.error = problem(of: error).text
+                            }
+                            deleting = false
+                        }
+                    }
+                    .disabled(deleting || email.isEmpty
+                              || typed.trimmingCharacters(in: .whitespaces).lowercased() != email.lowercased())
+                }
+            }
+            .navigationTitle(L("delete_account"))
+            .toolbar { Button(L("cancel")) { dismiss() }.disabled(deleting) }
         }
     }
 }

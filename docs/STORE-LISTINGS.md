@@ -143,7 +143,7 @@ Same package and answers as Chrome.
 ## Reviewer notes (all stores)
 
 > Amanfold is a password manager. To test, create an account with any email
-> address you can read: we send a 6-digit code. Save the recovery kit when
+> address you can read: we send an 8-digit code. Save the recovery kit when
 > asked. A demo account would defeat the end-to-end encryption, so we do not
 > provide one; if you prefer, write to support@amanfold.com and we will invite
 > a reviewer address.

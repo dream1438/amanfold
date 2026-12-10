@@ -1,0 +1,140 @@
+name: Release
+
+# Push a tag like v0.2.0 to build the store packages and attach them to a
+# draft GitHub release. Nothing is uploaded to a store: the owner downloads
+# the files from the release and submits them (see docs/RELEASE.md).
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, without the v (e.g. 0.2.0). Builds only; no release is created."
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      code: ${{ steps.v.outputs.code }}
+    steps:
+      - id: v
+        env:
+          REF: ${{ github.ref_name }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          v="${INPUT:-${REF#v}}"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "version must look like 1.2.3, got $v"; exit 1; }
+          IFS=. read -r a b c <<< "$v"
+          # Android versionCode: must only ever grow. 1.2.3 -> 10203.
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$((a * 10000 + b * 100 + c))" >> "$GITHUB_OUTPUT"
+
+  extension:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: npm ci
+      - run: npm version "${{ needs.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - run: npm run wasm
+      - run: npm run typecheck
+      - run: npm test
+      - name: Store packages (production server)
+        run: node scripts/build.mjs --zip --server https://api.amanfold.com
+      - name: Source for Firefox Add-ons review
+        run: git -C .. archive --format=zip -o "$PWD/dist/amanfold-source-${{ needs.version.outputs.version }}.zip" HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-extension
+          path: extension/dist/*.zip
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: gradle/actions/setup-gradle@v4
+      - run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Upload key (only if the repository has it)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "AMANFOLD_UPLOAD_KEYSTORE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_UPLOAD_KEYSTORE_B64 is not set: the App Bundle is unsigned and Google Play will not accept it."
+          fi
+      - name: Build the App Bundle
+        env:
+          AMANFOLD_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          AMANFOLD_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          AMANFOLD_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: >
+          ./gradlew :app:bundleRelease --console=plain
+          -Pamanfold.versionCode=${{ needs.version.outputs.code }}
+          -Pamanfold.versionName=${{ needs.version.outputs.version }}-beta
+      - name: Check native libraries are 16 KB aligned
+        run: |
+          aab=$(ls app/build/outputs/bundle/release/*.aab)
+          mkdir -p /tmp/aab && unzip -q -o "$aab" -d /tmp/aab
+          for so in /tmp/aab/base/lib/*/*.so; do
+            align=$(objdump -p "$so" | awk '/LOAD/ {print $NF; exit}')
+            echo "$so: $align"
+            [ "$align" = "2**14" ] || { echo "$so is not 16 KB aligned"; exit 1; }
+          done
+      - run: mv app/build/outputs/bundle/release/*.aab "app/build/amanfold-android-${{ needs.version.outputs.version }}.aab"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: android/app/build/amanfold-android-*.aab
+
+  release:
+    if: github.event_name == 'push'
+    needs: [version, extension, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l out
+          (cd out && sha256sum * > SHA256SUMS)
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --draft --prerelease \
+            --title "Amanfold $TAG (beta)" \
+            --notes "Beta build. Not yet independently audited. Store packages for review; checksums in SHA256SUMS."

@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::{
     AppState, Authed, ClientIp, PendingChallenge, PendingLogin,
     error::{ApiError, ApiResult},
+    invites::{self, SignupMode},
     mail::Mail,
     normalize_email, now_secs, random_uuid, random32, store, token_hash,
     wire::B64,
@@ -280,6 +281,7 @@ pub async fn server_info(State(st): St) -> Json<Value> {
         "format": FORMAT_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "email_verification": st.cfg.require_email_verification,
+        "signup": st.cfg.signup.as_str(),
     }))
 }
 
@@ -305,6 +307,18 @@ pub async fn signup_email(
         .hit(&format!("mail-ip:{}", ip.0), st.cfg.limits.mail_ip)?;
     st.limiter
         .hit(&format!("mail-email:{email}"), st.cfg.limits.mail_email)?;
+    let mode = st.cfg.signup;
+    if mode == SignupMode::Invite {
+        // Answer "not invited" only when there is no account either, so this
+        // never tells anyone more than whether the address may sign up.
+        let e = email.clone();
+        let ok = st
+            .read(move |c| Ok(invites::allowed(c, mode, &e)? || account_by_email(c, &e)?.is_some()))
+            .await?;
+        if !ok {
+            return Err(ApiError::Forbidden("not_invited"));
+        }
+    }
     if !st.cfg.require_email_verification {
         return Ok(accepted());
     }
@@ -351,8 +365,12 @@ pub async fn signup_start(
         .hit(&format!("verify-ip:{}", ip.0), st.cfg.limits.verify_ip)?;
     let required = st.cfg.require_email_verification;
     let (e, code, id) = (email.clone(), req.code.clone(), req.account_id);
+    let mode = st.cfg.signup;
     st.db(move |c| {
         check_code(c, required, &e, "signup", code.as_deref(), false)?;
+        if !invites::allowed(c, mode, &e)? {
+            return Err(ApiError::Forbidden("not_invited"));
+        }
         let taken: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE email = ?1 OR id = ?2)",
             params![e, id.as_bytes()],
@@ -407,6 +425,7 @@ pub async fn signup_finish(
     let token = random32();
     let id = bundle.account_id;
     let public = to_cbor(&bundle.public).to_vec();
+    let mode = st.cfg.signup;
     let session_id = st
         .db(move |c| {
             // Check (and count a wrong guess) outside the transaction: an
@@ -414,6 +433,11 @@ pub async fn signup_finish(
             // the code open to unlimited guessing.
             check_code(c, required, &email, "signup", req.code.as_deref(), false)?;
             let tx = c.transaction()?;
+            if !invites::allowed(&tx, mode, &email)? {
+                return Err(ApiError::Forbidden("not_invited"));
+            }
+            // The account is the record from now on.
+            invites::remove(&tx, &email)?;
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO accounts (id, email, bundle, public_keys, opaque_record, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -805,6 +829,33 @@ pub struct ProofReq {
     signature: B64,
 }
 
+/// Delete an account and everything that belongs only to it: sessions,
+/// vaults it owns (for every member), its memberships, invitations to its
+/// address and codes. Shared vaults it was a member of are marked for key
+/// rotation, as when a member is removed. Also used by the operator's
+/// `amanfold-server account delete` for people who can no longer sign in.
+pub fn remove_account(c: &mut Connection, id: &Uuid) -> rusqlite::Result<()> {
+    let tx = c.transaction()?;
+    let email: String = tx.query_row(
+        "SELECT email FROM accounts WHERE id = ?1",
+        params![id.as_bytes()],
+        |r| r.get(0),
+    )?;
+    // Leaving shared vaults owned by others means their key must rotate
+    // (only where this account held the key, as in `remove_member`).
+    tx.execute(
+        "UPDATE vaults SET needs_rotation = 1 WHERE owner_id != ?1 AND id IN
+         (SELECT vault_id FROM members WHERE account_id = ?1 AND active = 1)",
+        params![id.as_bytes()],
+    )?;
+    tx.execute("DELETE FROM email_codes WHERE email = ?1", params![email])?;
+    tx.execute("DELETE FROM invites WHERE email = ?1", params![email])?;
+    // Cascades: sessions, owned vaults (records, members, grants, invites),
+    // memberships elsewhere and, through them, grants and sent invitations.
+    tx.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_bytes()])?;
+    tx.commit()
+}
+
 /// `POST /v1/account/delete`: delete the account, its sessions, its
 /// memberships and every vault it owns. Cannot be undone.
 pub async fn delete_account(
@@ -822,29 +873,7 @@ pub async fn delete_account(
         &req.challenge.0,
         &req.signature.0,
     )?;
-    st.db(move |c| {
-        let tx = c.transaction()?;
-        let email: String = tx.query_row(
-            "SELECT email FROM accounts WHERE id = ?1",
-            params![id.as_bytes()],
-            |r| r.get(0),
-        )?;
-        // Leaving shared vaults owned by others means their key must rotate
-        // (only where this account held the key, as in `remove_member`).
-        tx.execute(
-            "UPDATE vaults SET needs_rotation = 1 WHERE owner_id != ?1 AND id IN
-             (SELECT vault_id FROM members WHERE account_id = ?1 AND active = 1)",
-            params![id.as_bytes()],
-        )?;
-        tx.execute("DELETE FROM email_codes WHERE email = ?1", params![email])?;
-        tx.execute("DELETE FROM invites WHERE email = ?1", params![email])?;
-        // Cascades: sessions, owned vaults (records, members, grants, invites),
-        // memberships elsewhere and, through them, grants and sent invitations.
-        tx.execute("DELETE FROM accounts WHERE id = ?1", params![id.as_bytes()])?;
-        tx.commit()?;
-        Ok(())
-    })
-    .await?;
+    st.db(move |c| Ok(remove_account(c, &id)?)).await?;
     tracing::info!(account = %id, "account deleted");
     Ok(StatusCode::NO_CONTENT)
 }

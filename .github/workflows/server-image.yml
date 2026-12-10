@@ -45,6 +45,7 @@ jobs:
             sleep 2
           done
           curl -sfk --resolve api.localhost:443:127.0.0.1 https://api.localhost/v1/server | jq -e '.opaque_public_key | length > 20'
+          curl -sfk --resolve api.localhost:443:127.0.0.1 https://api.localhost/v1/server | jq -e '.signup == "invite"'
           curl -sfk --resolve api.localhost:443:127.0.0.1 -D - -o /dev/null https://api.localhost/v1/server | grep -i strict-transport-security
           curl -sfk --resolve localhost:443:127.0.0.1 https://localhost/ | grep ok
           # IPv6 clients reach Caddy directly (host networking).

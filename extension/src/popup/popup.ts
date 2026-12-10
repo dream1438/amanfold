@@ -85,6 +85,7 @@ function errorText(e: unknown): string {
   if (name === "Server") {
     if (msg.startsWith("offline")) return t("errOffline");
     if (msg.startsWith("exists")) return t("errExists");
+    if (msg === "forbidden: not_invited") return t("errNotInvited");
     if (/code/.test(msg)) return t("errCode");
     if (/^(verification_failed|unauthorized)/.test(msg)) return t("errVerification");
     if (msg.startsWith("rate_limited")) return t("errServer", msg);
@@ -1124,9 +1125,40 @@ async function showSettings() {
           await refresh();
         } }, t("lock")),
         h("button", { class: "danger", onclick: signOut }, t("signOut")),
+        h("button", { class: "danger", onclick: showDeleteAccount }, t("deleteAccount")),
+      ),
+      h("h2", {}, t("helpPrivacy")),
+      h("div", { class: "actions" },
+        ...([["support", "support/"], ["privacyNotice", "privacy/"], ["terms", "terms/"]] as [MessageKey, string][]).map(([label, path]) =>
+          h("button", { class: "link", onclick: () => void chrome.tabs.create({ url: siteUrl(path) }) }, t(label))),
       ),
       h("p", { class: "muted small" }, t("version", status.version)),
       h("p", { class: "muted small" }, t("betaNote")),
+    ),
+  );
+}
+
+function siteUrl(path: string): string {
+  return "https://amanfold.com/" + (currentLang() === "ar" ? "ar/" : "") + path;
+}
+
+function showDeleteAccount() {
+  const email = (status.email ?? "").toLowerCase();
+  screen(
+    header(t("deleteAccount"), { back: () => void showSettings() }),
+    h(
+      "main",
+      {},
+      h("p", {}, t("deleteAccountBody")),
+      form(
+        async (d) => {
+          if (!email || String(d.get("confirm")).trim().toLowerCase() !== email) throw Object.assign(new Error(t("deleteAccountMismatch")), { name: "Local" });
+          await call({ type: "deleteAccount" });
+          await refresh();
+        },
+        input("confirm", "deleteAccountType", { type: "email", dir: "ltr", autocomplete: "off", required: true, autofocus: true }),
+        h("button", { type: "submit", class: "danger wide" }, t("deleteAccount")),
+      ),
     ),
   );
 }

@@ -79,6 +79,7 @@ fun errorText(e: Throwable, hadCode: Boolean = false): String = when (problemOf(
     Problem.SafetyNumber -> stringResource(R.string.err_safety_number)
     Problem.Unverified -> stringResource(R.string.err_unverified)
     Problem.NotFound -> stringResource(R.string.err_not_found)
+    Problem.NotInvited -> stringResource(R.string.err_not_invited)
     // Never show text the server wrote: a hostile server could put a
     // convincing instruction ("re-enter your Secret Key at …") inside the
     // app. Only the status and a short error code are shown.
