@@ -55,6 +55,7 @@ use zeroize::Zeroizing;
 
 pub mod accounts;
 pub mod error;
+pub mod invites;
 pub mod limits;
 pub mod lists;
 pub mod mail;
@@ -103,6 +104,8 @@ pub struct Config {
     /// Web origins allowed to call the waitlist endpoints from a browser
     /// (CORS). Empty: none. The rest of the API never sends CORS headers.
     pub allowed_origins: Vec<String>,
+    /// Who may create an account (`AMANFOLD_SIGNUP`).
+    pub signup: invites::SignupMode,
 }
 
 impl Default for Config {
@@ -121,6 +124,7 @@ impl Default for Config {
             limits: Limits::default(),
             site_url: "https://amanfold.com".into(),
             allowed_origins: Vec::new(),
+            signup: invites::SignupMode::Open,
         }
     }
 }

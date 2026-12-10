@@ -412,12 +412,40 @@ class Amanfold(
                 runCatching { Api(s.server, s.token).delete("/v1/sessions/current") }
             }
         }
+        forget()
+    }
+
+    private fun forget() {
         val o = open
         open = null
         o?.close()
         store.clear()
         _sync.value = SyncStatus()
         publish()
+    }
+
+    /**
+     * Delete the account on the server: its vaults (shared vaults it owns are
+     * deleted for everyone), devices and invitations, then forget it here.
+     * The server asks for a signature with the account's private key, so a
+     * stolen session token alone cannot do this. Needs the vault unlocked.
+     */
+    suspend fun deleteAccount() = mutex.withLock {
+        val o = need()
+        val s = stored()
+        withContext(io) {
+            val api = Api(s.server, s.token)
+            val purpose = "delete-account"
+            val challenge = B64.decode(
+                api.post("/v1/account/challenge", buildJsonObject { put("purpose", purpose) }).need("challenge"),
+            )
+            val signature = o.account.signChallenge(purpose, challenge)
+            api.post("/v1/account/delete", buildJsonObject {
+                put("challenge", B64.encode(challenge))
+                put("signature", B64.encode(signature))
+            })
+        }
+        forget()
     }
 
     // -----------------------------------------------------------------------

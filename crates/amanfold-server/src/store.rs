@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::error::{ApiError, ApiResult};
 
 /// Schema version this build writes (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The current schema, for a new database.
 ///
@@ -155,6 +155,16 @@ CREATE TABLE waitlist_mail (
     first_at   INTEGER NOT NULL                              -- forgotten one year after this
 ) STRICT;
 CREATE INDEX waitlist_mail_first ON waitlist_mail(first_at);
+
+-- Addresses allowed to create an account while sign-up is invite-only
+-- (AMANFOLD_SIGNUP=invite). A row is removed once its account exists.
+CREATE TABLE beta_invites (
+    email      TEXT NOT NULL PRIMARY KEY
+               CHECK (email = lower(trim(email)) AND instr(email, '@') > 1 AND length(email) <= 254),
+    lang       TEXT NOT NULL CHECK (lang IN ('en', 'ar')),
+    source     TEXT NOT NULL CHECK (source IN ('waitlist', 'manual')),
+    invited_at INTEGER NOT NULL
+) STRICT;
 "#;
 
 /// Upgrades, in order: `UPGRADES[i]` takes a database from version `i + 1`
@@ -219,6 +229,17 @@ CREATE TABLE IF NOT EXISTS member_lists (
     epoch    INTEGER NOT NULL CHECK (epoch BETWEEN 0 AND 4294967295),  -- key epoch it was made under
     body     BLOB NOT NULL,          -- SignedMemberList (CBOR), signed by an owner or manager
     PRIMARY KEY (vault_id, version)
+) STRICT;
+"#,
+    // 4 -> 5: invite-only sign-up for the public beta. (A database upgraded
+    // from version 1 already has the table from the current schema.)
+    r#"
+CREATE TABLE IF NOT EXISTS beta_invites (
+    email      TEXT NOT NULL PRIMARY KEY
+               CHECK (email = lower(trim(email)) AND instr(email, '@') > 1 AND length(email) <= 254),
+    lang       TEXT NOT NULL CHECK (lang IN ('en', 'ar')),
+    source     TEXT NOT NULL CHECK (source IN ('waitlist', 'manual')),
+    invited_at INTEGER NOT NULL
 ) STRICT;
 "#,
 ];

@@ -4,7 +4,7 @@ import Foundation
 public enum Problem: Equatable {
     case wrongPassword, secretKey, recoveryWords, offline, exists, badServer, serverKey
     case rollback, signedOut, verification, code, rateLimited, locked
-    case readOnly, safetyNumber, unverified, notFound
+    case readOnly, safetyNumber, unverified, notFound, notInvited
     case server(String), other(String)
 
     /// The sentence to show.
@@ -27,6 +27,7 @@ public enum Problem: Equatable {
         case .safetyNumber: return L("err_safety_number")
         case .unverified: return L("err_unverified")
         case .notFound: return L("err_not_found")
+        case .notInvited: return L("err_not_invited")
         case .server(let m): return L("err_server", m)
         case .other(let m): return L("err_generic", m)
         }
@@ -55,6 +56,7 @@ public func problem(of e: Error, hadCode: Bool = false) -> Problem {
     case let a as ApiError:
         if a.status == 0 { return .offline }
         if a.kind == "exists" { return .exists }
+        if a.kind == "forbidden" && a.message == "not_invited" { return .notInvited }
         if a.kind == "rate_limited" { return .rateLimited }
         if a.kind == "verification_failed" { return hadCode ? .code : .verification }
         if a.status == 401 { return .signedOut }

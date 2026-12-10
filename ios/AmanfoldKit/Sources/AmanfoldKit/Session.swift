@@ -356,6 +356,29 @@ public final class AmanfoldSession: ObservableObject {
         }
     }
 
+    /// Delete the account on the server: its vaults (shared vaults it owns
+    /// are deleted for everyone), devices and invitations, then forget it
+    /// here. The server wants a signature with the account's private key, so
+    /// a stolen session token alone cannot do this. Needs the vault unlocked.
+    public func deleteAccount() async throws {
+        try await queue.run { @MainActor in
+            let o = try self.need()
+            let api = try self.apiNow()
+            let purpose = "delete-account"
+            let challenge = try B64.decode(try await api.post("/v1/account/challenge", ["purpose": purpose]).need("challenge"))
+            let signature = try o.account.signChallenge(purpose: purpose, challenge: challenge)
+            _ = try await api.post("/v1/account/delete", [
+                "challenge": B64.encode(challenge),
+                "signature": B64.encode(signature),
+            ])
+            self.open = nil
+            self.store.clear()
+            self.lastSyncMs = nil
+            self.syncProblem = nil
+            self.publish()
+        }
+    }
+
     // MARK: Items, across the personal vault and every shared vault
 
     private func info(_ v: LocalVault) -> (name: String, kind: VaultKind) {

@@ -4,7 +4,7 @@
 <resources>
     <string name="app_name">Amanfold</string>
     <string name="beta">Beta</string>
-    <string name="beta_note">Beta: not yet independently audited. Don\'t store real secrets in it yet.</string>
+    <string name="beta_note">Beta: not yet independently audited. Keep another copy of anything you can\'t afford to lose.</string>
     <string name="tagline">Everything you keep, safely folded.</string>
 
     <string name="create_account">Create account</string>
@@ -245,4 +245,12 @@
     <string name="err_safety_number">The safety number changed since you compared it. Compare again before going on.</string>
     <string name="err_unverified">Compare safety numbers with every member first.</string>
     <string name="err_not_found">That isn\'t there any more. It may have been cancelled or removed.</string>
+    <string name="delete_account">Delete account</string>
+    <string name="delete_account_body">This deletes your account, your vaults and your devices from the Amanfold server, straight away. Shared vaults you own are deleted for everyone; shared vaults you joined stay with their other members. This can\'t be undone.</string>
+    <string name="delete_account_type">Type your email address to confirm</string>
+    <string name="help_privacy">Help and privacy</string>
+    <string name="support">Help and support</string>
+    <string name="privacy_notice">Privacy notice</string>
+    <string name="terms">Terms of service</string>
+    <string name="err_not_invited">Amanfold is invite-only during the beta, and this email address hasn\'t been invited yet. Join the waitlist at amanfold.com.</string>
 </resources>

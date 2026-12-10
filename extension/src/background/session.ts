@@ -364,6 +364,26 @@ export async function signout() {
   await clearAccount();
 }
 
+/**
+ * Delete the account on the server: its vaults (shared vaults it owns are
+ * deleted for everyone), devices and invitations, then forget it here. The
+ * server wants a signature with the account's private key, so a stolen
+ * session token alone cannot do this. Needs the vault unlocked.
+ */
+export async function deleteAccount(): Promise<void> {
+  const o = await need();
+  const stored = (await getAccount()) ?? fail("NoAccount");
+  const api = new Api(stored.server, stored.token);
+  const purpose = "delete-account";
+  const { challenge } = await api.post<{ challenge: string }>("/v1/account/challenge", { purpose });
+  const signature = o.account.signChallenge(purpose, fromB64(challenge));
+  await api.post("/v1/account/delete", { challenge, signature: toB64(signature) });
+  await lock();
+  kit = undefined;
+  syncError = undefined;
+  await clearAccount();
+}
+
 // ---------------------------------------------------------------------------
 // Items across vaults
 // ---------------------------------------------------------------------------

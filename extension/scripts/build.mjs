@@ -83,7 +83,8 @@ const manifest = (target) => {
       gecko: {
         id: "extension@amanfold.com",
         strict_min_version: "128.0",
-        data_collection_permissions: { required: ["none"] },
+        // The email address and the (encrypted) vault are sent to our server.
+        data_collection_permissions: { required: ["personallyIdentifyingInfo", "authenticationInfo", "financialAndPaymentInfo"] },
       },
     };
   }

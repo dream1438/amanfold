@@ -4,7 +4,15 @@
 //! amanfold-server keygen > secrets.json      # once per deployment
 //! amanfold-server serve                       # reads settings from the environment
 //! amanfold-server waitlist > waitlist.csv     # confirmed beta sign-ups (reads AMANFOLD_DB)
+//! amanfold-server invite status               # invited, waiting and account counts
+//! amanfold-server invite waitlist 50          # invite the next 50 waitlist sign-ups by email
+//! amanfold-server invite add someone@example.com [en|ar]   # invite one address
+//! amanfold-server account delete someone@example.com --yes # for someone who cannot sign in
 //! ```
+//!
+//! `invite` sends email with `AMANFOLD_SMTP_URL` and `AMANFOLD_MAIL_FROM`
+//! (or prints it with `AMANFOLD_DEV=1`), linking to `AMANFOLD_INVITE_URL`
+//! (default: the website).
 //!
 //! Environment for `serve` (see docs/SERVER.md):
 //!
@@ -20,6 +28,7 @@
 //! | `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server. |
 //! | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, for links in waitlist emails. |
 //! | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser. |
+//! | `AMANFOLD_SIGNUP` | `open` | `invite`: only addresses invited with `amanfold-server invite` can sign up. |
 //! | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once; more get `503 busy` straight away. |
 //! | `AMANFOLD_DB_READERS` | `4` | Read-only database connections beside the writer. |
 //! | `AMANFOLD_THREADS` | CPUs allowed | Worker threads for requests. |
@@ -28,10 +37,14 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use amanfold_server::{
-    AppState, Config, Secrets, app,
-    mail::{LogMailer, Mailer, SmtpMailer},
-    store, wire,
+    AppState, Config, Secrets,
+    accounts::remove_account,
+    app,
+    invites::{self, SignupMode},
+    mail::{LogMailer, Mail, Mailer, SmtpMailer},
+    normalize_email, store, wire,
 };
+use rusqlite::OptionalExtension;
 
 fn number(k: &str, default: usize) -> usize {
     match env(k) {
@@ -93,10 +106,188 @@ fn main() {
         }
         Some("serve") => serve(),
         Some("waitlist") => export_waitlist(),
-        _ => {
-            eprintln!("usage: amanfold-server keygen | serve | waitlist");
-            std::process::exit(2);
+        Some("invite") => invite(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("account") => account(&std::env::args().skip(2).collect::<Vec<_>>()),
+        _ => usage(),
+    }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: amanfold-server keygen | serve | waitlist\n\
+         \x20      amanfold-server invite status | waitlist <count> [--dry-run] | add <email> [en|ar]\n\
+         \x20      amanfold-server account delete <email> --yes"
+    );
+    std::process::exit(2)
+}
+
+fn open_db() -> rusqlite::Connection {
+    let db_path = env("AMANFOLD_DB").unwrap_or_else(|| "amanfold.db".into());
+    store::open(&db_path).unwrap_or_else(|e| fail(format!("database {db_path}: {e}")))
+}
+
+/// Mail for the operator's commands: real SMTP, or printed with AMANFOLD_DEV.
+enum CliMail {
+    Smtp(Box<SmtpMailer>),
+    Print,
+}
+
+impl CliMail {
+    fn from_env() -> Self {
+        match (env("AMANFOLD_SMTP_URL"), env("AMANFOLD_MAIL_FROM")) {
+            (Some(url), Some(from)) => Self::Smtp(Box::new(
+                SmtpMailer::new(&url, &from).unwrap_or_else(|e| fail(e)),
+            )),
+            _ if flag("AMANFOLD_DEV") => Self::Print,
+            _ => fail(
+                "set AMANFOLD_SMTP_URL and AMANFOLD_MAIL_FROM, or AMANFOLD_DEV=1 to print instead",
+            ),
         }
+    }
+
+    async fn send(&self, to: &str, mail: Mail) -> Result<(), String> {
+        match self {
+            Self::Smtp(m) => m.deliver(to, mail).await,
+            Self::Print => {
+                eprintln!("(not sent, AMANFOLD_DEV) to {to}: {mail:?}");
+                Ok(())
+            }
+        }
+    }
+}
+
+fn invite_link(arabic: bool) -> String {
+    let base = env("AMANFOLD_INVITE_URL")
+        .or_else(|| env("AMANFOLD_SITE_URL"))
+        .unwrap_or_else(|| Config::default().site_url);
+    let base = base.trim_end_matches('/');
+    // The website keeps Arabic pages under /ar/.
+    if arabic && env("AMANFOLD_INVITE_URL").is_none() {
+        format!("{base}/ar/")
+    } else {
+        format!("{base}/")
+    }
+}
+
+/// Record and email invitations one at a time, so a failed delivery leaves
+/// that address uninvited (it is picked again next time).
+fn send_invites(db: &rusqlite::Connection, list: Vec<(String, String)>, source: &str) {
+    let mailer = CliMail::from_env();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap_or_else(|e| fail(e));
+    let (mut sent, mut failed) = (0, 0);
+    for (email, lang) in list {
+        match invites::add(db, &email, &lang, source) {
+            Ok(true) => {}
+            Ok(false) => {
+                eprintln!("skip {email}: already invited or has an account");
+                continue;
+            }
+            Err(e) => fail(e),
+        }
+        let arabic = lang == "ar";
+        let mail = Mail::BetaInvite {
+            link: invite_link(arabic),
+            arabic,
+        };
+        match rt.block_on(mailer.send(&email, mail)) {
+            Ok(()) => {
+                sent += 1;
+                println!("invited {email} ({lang})");
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("FAILED {email}: {e}");
+                invites::remove(db, &email).unwrap_or_else(|e| fail(e));
+            }
+        }
+        // Stay well under the mail provider's sending rate.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    println!("{sent} invited, {failed} failed");
+    if failed > 0 {
+        std::process::exit(1);
+    }
+}
+
+fn invite(args: &[String]) {
+    let db = open_db();
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["status"] => {
+            let (invited, waiting, accounts) = invites::stats(&db).unwrap_or_else(|e| fail(e));
+            println!("invited, not signed up yet: {invited}");
+            println!("confirmed waitlist, not invited: {waiting}");
+            println!("accounts: {accounts}");
+        }
+        ["waitlist", n, rest @ ..] => {
+            let n: u32 = n
+                .parse()
+                .ok()
+                .filter(|n| *n > 0)
+                .unwrap_or_else(|| fail("count must be a positive number"));
+            let list = invites::next_from_waitlist(&db, n).unwrap_or_else(|e| fail(e));
+            if rest == ["--dry-run"] {
+                for (email, lang) in &list {
+                    println!("would invite {email} ({lang})");
+                }
+                println!("{} would be invited", list.len());
+            } else if rest.is_empty() {
+                send_invites(&db, list, "waitlist");
+            } else {
+                usage();
+            }
+        }
+        ["add", email, rest @ ..] => {
+            let email =
+                normalize_email(email).unwrap_or_else(|_| fail("not a valid email address"));
+            let lang = match rest {
+                [] => invites::waitlist_lang(&db, &email)
+                    .unwrap_or_else(|e| fail(e))
+                    .unwrap_or_else(|| "en".into()),
+                [l] if *l == "en" || *l == "ar" => l.to_string(),
+                _ => usage(),
+            };
+            send_invites(&db, vec![(email, lang)], "manual");
+        }
+        _ => usage(),
+    }
+}
+
+fn account(args: &[String]) {
+    match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["delete", email, "--yes"] => {
+            let email =
+                normalize_email(email).unwrap_or_else(|_| fail("not a valid email address"));
+            let mut db = open_db();
+            let id: Option<Vec<u8>> = db
+                .query_row("SELECT id FROM accounts WHERE email = ?1", [&email], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .unwrap_or_else(|e| fail(e));
+            let Some(id) = id else {
+                fail(format!("no account for {email}"))
+            };
+            let id = uuid::Uuid::from_slice(&id).unwrap_or_else(|e| fail(e));
+            remove_account(&mut db, &id).unwrap_or_else(|e| fail(e));
+            println!("deleted the account for {email}");
+        }
+        ["delete", _] => {
+            fail("this deletes the account and every vault it owns: add --yes to confirm")
+        }
+        _ => usage(),
     }
 }
 
@@ -114,8 +305,7 @@ fn csv_cell(v: &str) -> String {
 
 /// Print confirmed waitlist sign-ups as CSV.
 fn export_waitlist() {
-    let db_path = env("AMANFOLD_DB").unwrap_or_else(|| "amanfold.db".into());
-    let db = store::open(&db_path).unwrap_or_else(|e| fail(format!("database {db_path}: {e}")));
+    let db = open_db();
     let rows = amanfold_server::waitlist::export(&db).unwrap_or_else(|e| fail(e));
     println!("email,lang,plan,joined_unix");
     for (email, lang, plan, at) in rows {
@@ -154,6 +344,12 @@ fn serve() {
             .unwrap_or_default(),
         max_in_flight: number("AMANFOLD_MAX_IN_FLIGHT", Config::default().max_in_flight),
         db_readers: number("AMANFOLD_DB_READERS", Config::default().db_readers),
+        signup: env("AMANFOLD_SIGNUP")
+            .map(|v| {
+                SignupMode::parse(&v)
+                    .unwrap_or_else(|| fail("AMANFOLD_SIGNUP: expected open or invite"))
+            })
+            .unwrap_or_default(),
         ..Config::default()
     };
 

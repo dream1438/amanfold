@@ -472,6 +472,17 @@ try {
   await pc.getByRole("button", { name: "Back" }).click();
   await pc.waitForSelector("text=Your vault is empty");
   log("owner removes the member: new vault key, the member's copy disappears");
+
+  // The member deletes their account; a wrong email is refused first.
+  await pc.getByRole("button", { name: "Settings" }).click();
+  await click(pc, "Delete account");
+  await pc.fill("#f-confirm", "someone@example.com");
+  await pc.locator("form button[type=submit]").click();
+  await pc.waitForSelector("text=That isn't the email address of this account.");
+  await pc.fill("#f-confirm", "family@example.com");
+  await pc.locator("form button[type=submit]").click();
+  await pc.waitForSelector("text=Create account");
+  log("member deletes their account from Settings");
   await pc.close();
   await p.close();
 

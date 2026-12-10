@@ -157,6 +157,29 @@ final class SessionTests: XCTestCase {
         }
     }
 
+    func testDeleteAccount() async throws {
+        let a = client()
+        let kit = try await a.signup(server: url, email: "lee@example.com", password: pw, code: nil)
+        _ = try await a.create(.secureNote, [f("title", "Note")])
+        let b = client()
+        try await b.signin(server: url, email: "lee@example.com", password: pw, secretKey: kit.secretKey)
+
+        a.lock()
+        do {
+            try await a.deleteAccount()
+            XCTFail("deleted while locked")
+        } catch {}
+        try await a.unlock(password: pw)
+        try await a.deleteAccount()
+        XCTAssertEqual(a.state, .noAccount)
+        XCTAssertNil(a.accountInfo)
+
+        // The other device is signed out, and the address is free again.
+        do { try await b.sync() } catch {}
+        XCTAssertEqual(b.syncProblem, .signedOut)
+        _ = try await client().signup(server: url, email: "lee@example.com", password: pw, code: nil)
+    }
+
     func testEncryptedFileSurvivesRestart() async throws {
         let key = SymmetricKey(size: .bits256)
         let file = dir.appendingPathComponent("account.bin")

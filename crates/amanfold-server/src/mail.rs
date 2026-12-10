@@ -39,6 +39,13 @@ pub enum Mail {
         /// Write the email in Arabic.
         arabic: bool,
     },
+    /// The beta is open for this address (sent by `amanfold-server invite`).
+    BetaInvite {
+        /// Where to get the apps.
+        link: String,
+        /// Write the email in Arabic.
+        arabic: bool,
+    },
 }
 
 /// What one email says, before it is laid out as text and HTML.
@@ -129,6 +136,41 @@ impl Mail {
                     Some(leave.clone()),
                 )),
                 ..en("Confirm your place in the Amanfold beta", "Confirm your place in the beta")
+            },
+            Mail::BetaInvite { link, arabic: false } => Content {
+                intro: vec![
+                    "Your place in the Amanfold beta is ready. You can now create your account with this email address.".into(),
+                    "Install Amanfold on your phone or in your browser, choose Create account and use this address.".into(),
+                ],
+                button: Some(("Get Amanfold".into(), link.clone())),
+                outro: vec![
+                    "When you sign up, save your recovery kit somewhere safe. Nobody, not even Amanfold, can reset your master password.".into(),
+                    "Amanfold is a public beta: it has been reviewed internally but not yet independently audited. Tell us what works and what doesn't by replying to support@amanfold.com.".into(),
+                ],
+                footer: Some((
+                    "You got this email because you joined the Amanfold beta waitlist. To be removed, write to privacy@amanfold.com.".into(),
+                    None,
+                )),
+                ..en("You're in: the Amanfold beta is ready for you", "Your beta invitation")
+            },
+            Mail::BetaInvite { link, arabic: true } => Content {
+                subject: "انضممت: النسخة التجريبية من أمان فولد جاهزة لك".into(),
+                rtl: true,
+                heading: "دعوتك إلى النسخة التجريبية".into(),
+                intro: vec![
+                    "مكانك في النسخة التجريبية من أمان فولد جاهز. يمكنك الآن إنشاء حسابك بعنوان البريد هذا.".into(),
+                    "ثبّت أمان فولد على هاتفك أو في متصفحك، واختر إنشاء حساب واستخدم هذا العنوان.".into(),
+                ],
+                code: None,
+                button: Some(("احصل على أمان فولد".into(), link.clone())),
+                outro: vec![
+                    "عند التسجيل، احفظ مجموعة الاسترداد في مكان آمن. لا يستطيع أحد إعادة تعيين كلمة مرورك الرئيسية، ولا أمان فولد نفسه.".into(),
+                    "أمان فولد نسخة تجريبية عامة: راجعناه داخليًا لكنه لم يخضع بعد لتدقيق أمني مستقل. أخبرنا بما يعمل وما لا يعمل على support@amanfold.com.".into(),
+                ],
+                footer: Some((
+                    "وصلتك هذه الرسالة لأنك انضممت إلى قائمة انتظار النسخة التجريبية من أمان فولد. لإزالتك منها، راسلنا على privacy@amanfold.com.".into(),
+                    None,
+                )),
             },
             Mail::WaitlistConfirm { confirm, leave, arabic: true } => Content {
                 subject: "أكّد انضمامك إلى النسخة التجريبية من أمان فولد".into(),
@@ -333,18 +375,15 @@ impl SmtpMailer {
     }
 }
 
-impl Mailer for SmtpMailer {
-    fn send(&self, to: &str, mail: Mail) {
+impl SmtpMailer {
+    fn message(&self, to: &str, mail: Mail) -> Result<Message, String> {
         let Rendered {
             subject,
             text,
             html,
         } = mail.render();
-        let to_box: Mailbox = match to.parse() {
-            Ok(m) => m,
-            Err(_) => return,
-        };
-        let msg = match Message::builder()
+        let to_box: Mailbox = to.parse().map_err(|e| format!("address: {e}"))?;
+        Message::builder()
             .from(self.from.clone())
             .to(to_box)
             .subject(subject)
@@ -359,7 +398,25 @@ impl Mailer for SmtpMailer {
                                 "image/png".parse().expect("static content type"),
                             )),
                     ),
-            ) {
+            )
+            .map_err(|e| format!("could not build email: {e}"))
+    }
+
+    /// Send now and wait for the SMTP server's answer (for the operator's
+    /// commands, which report each delivery).
+    pub async fn deliver(&self, to: &str, mail: Mail) -> Result<(), String> {
+        let msg = self.message(to, mail)?;
+        self.transport
+            .send(msg)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("delivery failed: {e}"))
+    }
+}
+
+impl Mailer for SmtpMailer {
+    fn send(&self, to: &str, mail: Mail) {
+        let msg = match self.message(to, mail) {
             Ok(m) => m,
             Err(e) => {
                 tracing::error!(error = %e, "could not build email");

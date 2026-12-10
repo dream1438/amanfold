@@ -159,6 +159,30 @@ class SessionTest {
     }
 
     @Test
+    fun deleteAccount() = runBlocking {
+        val a = client()
+        val kit = a.signup(url, "lee@example.com", pw, null)
+        a.create(ItemKind.SECURE_NOTE, listOf(f("title", "Note")))
+        val b = client()
+        b.signin(url, "lee@example.com", pw, kit.secretKey)
+
+        // Needs the vault unlocked: the server wants a signature.
+        a.lock()
+        assertFailsWith<LockedException> { a.deleteAccount() }
+        a.unlock(pw)
+        a.deleteAccount()
+        assertEquals(VaultState.NoAccount, a.state.value)
+        assertNull(a.accountInfo())
+
+        // The other device is signed out, and the account is gone.
+        runCatching { b.sync() }
+        assertEquals(SyncProblem.SignedOut, b.syncStatus.value.problem)
+        assertNotNull(runCatching { client().signin(url, "lee@example.com", pw, kit.secretKey) }.exceptionOrNull())
+        // The address is free for a new account.
+        client().signup(url, "lee@example.com", pw, null)
+    }
+
+    @Test
     fun accountSurvivesRestartInEncryptedFile() = runBlocking {
         val key = ByteArray(16) { 7 }
         val cipher = object : BlobCipher {

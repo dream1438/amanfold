@@ -1131,6 +1131,56 @@ async fn account_deletion_removes_everything() {
 }
 
 #[tokio::test]
+async fn invite_only_signup() {
+    let db = store::open(":memory:").unwrap();
+    assert!(amanfold_server::invites::add(&db, "in@example.com", "en", "manual").unwrap());
+    let mail = Arc::new(MemoryMailer::default());
+    let secrets = Secrets::generate();
+    let pin = secrets.opaque.public_key();
+    let cfg = Config {
+        signup: amanfold_server::invites::SignupMode::Invite,
+        ..Config::default()
+    };
+    let state = AppState::new(cfg, secrets, db, mail.clone());
+    let s = Srv {
+        app: app(state.clone()),
+        state,
+        client: Default::default(),
+        mail,
+        pin,
+    };
+    let (st, info) = s.call(Method::GET, "/v1/server", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(info["signup"], json!("invite"));
+
+    // Not invited: told so, and no code is mailed.
+    let (st, r) = s
+        .post(
+            "/v1/signup/email",
+            None,
+            json!({ "email": "out@example.com" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(r["message"], json!("not_invited"));
+    assert!(s.mail.sent().is_empty());
+
+    // Invited: signs up as usual, and the invitation is used up.
+    signup(&s, "in@example.com").await;
+    // The address now has an account: the usual "already registered" notice,
+    // not "not invited".
+    let (st, _) = s
+        .post(
+            "/v1/signup/email",
+            None,
+            json!({ "email": "in@example.com" }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    assert_eq!(s.mail.sent().last().unwrap().1, Mail::AlreadyRegistered);
+}
+
+#[tokio::test]
 async fn self_hosted_mode_without_email_verification() {
     let s = Srv::with(Config {
         require_email_verification: false,

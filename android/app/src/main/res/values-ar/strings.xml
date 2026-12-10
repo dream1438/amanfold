@@ -3,7 +3,7 @@
 <resources>
     <string name="app_name">أمان فولد</string>
     <string name="beta">تجريبي</string>
-    <string name="beta_note">إصدار تجريبي: لم يخضع بعد لتدقيق أمني مستقل. لا تحفظ فيه أسرارًا حقيقية بعد.</string>
+    <string name="beta_note">إصدار تجريبي: لم يخضع بعد لتدقيق أمني مستقل. احتفظ بنسخة أخرى من أي شيء لا تستطيع تحمّل فقدانه.</string>
     <string name="tagline">كل ما تحفظه، مطويٌّ بأمان.</string>
     <string name="create_account">إنشاء حساب</string>
     <string name="sign_in">تسجيل الدخول</string>
@@ -232,4 +232,12 @@
     <string name="err_safety_number">تغيّر رقم الأمان منذ أن قارنته. قارن مرة أخرى قبل المتابعة.</string>
     <string name="err_unverified">قارن أرقام الأمان مع كل الأعضاء أولًا.</string>
     <string name="err_not_found">لم يعد موجودًا. ربما أُلغي أو أُزيل.</string>
+    <string name="delete_account">حذف الحساب</string>
+    <string name="delete_account_body">يحذف هذا حسابك وخزائنك وأجهزتك من خادم أمان فولد فورًا. الخزائن المشتركة التي تملكها تُحذف للجميع، أما الخزائن التي انضممت إليها فتبقى مع أعضائها الآخرين. لا يمكن التراجع عن ذلك.</string>
+    <string name="delete_account_type">اكتب عنوان بريدك الإلكتروني للتأكيد</string>
+    <string name="help_privacy">المساعدة والخصوصية</string>
+    <string name="support">المساعدة والدعم</string>
+    <string name="privacy_notice">إشعار الخصوصية</string>
+    <string name="terms">شروط الخدمة</string>
+    <string name="err_not_invited">أمان فولد بالدعوة فقط خلال النسخة التجريبية، ولم يُدعَ هذا العنوان بعد. انضم إلى قائمة الانتظار على amanfold.com.</string>
 </resources>

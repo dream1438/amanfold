@@ -254,6 +254,8 @@ pub async fn leave(st: St, ip: ClientIp, Json(req): Json<TokenReq>) -> ApiResult
             .optional()?;
         if let Some(email) = email {
             tx.execute("DELETE FROM waitlist WHERE email = ?1", params![email])?;
+            // An invitation not yet used goes too: leaving means no beta.
+            tx.execute("DELETE FROM beta_invites WHERE email = ?1", params![email])?;
             // Remember (as a hash) that this address left, so the form
             // cannot be used to email it again.
             tx.execute(

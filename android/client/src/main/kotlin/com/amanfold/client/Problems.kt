@@ -21,6 +21,7 @@ enum class Problem {
     SafetyNumber,
     Unverified,
     NotFound,
+    NotInvited,
     Server,
     Other,
 }
@@ -45,6 +46,7 @@ fun problemOf(e: Throwable, hadCode: Boolean = false): Problem = when (e) {
     is ApiException -> when {
         e.status == 0 -> Problem.Offline
         e.kind == "exists" -> Problem.Exists
+        e.kind == "forbidden" && e.message == "forbidden: not_invited" -> Problem.NotInvited
         e.kind == "rate_limited" -> Problem.RateLimited
         hadCode && e.kind == "verification_failed" -> Problem.Code
         e.kind == "verification_failed" -> Problem.Verification

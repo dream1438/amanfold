@@ -28,7 +28,7 @@ EN = {
     "footer_source": "Source code",
     "footer_report": "Report a security issue",
     "footer_status": "Beta. Not yet independently audited.",
-    "footer_copy": "© 2026 Amanfold. Code under the Apache License 2.0.",
+    "footer_copy": "© 2026 ICONA SMART MACHINES &amp; SPARE PARTS TRADING CO. L.L.C, Dubai, UAE. Amanfold code is under the Apache License 2.0.",
     # ---- home -------------------------------------------------------------
     "home_title": "Amanfold: open-source password and card manager",
     "home_desc": "Open-source, zero-knowledge manager for passwords, payment cards and sign-in codes, for individuals, families and teams. Free on unlimited devices.",
@@ -259,7 +259,7 @@ AR = {
     "footer_source": "الشيفرة المصدرية",
     "footer_report": "الإبلاغ عن ثغرة أمنية",
     "footer_status": "نسخة تجريبية. لم تخضع بعد لتدقيق أمني مستقل.",
-    "footer_copy": "© 2026 أمان فولد. الشيفرة مرخّصة بموجب رخصة أباتشي 2.0.",
+    "footer_copy": "© 2026 أيقونة تجارة الأجهزة الذكية وقطع غيارها ذ.م.م، دبي، الإمارات العربية المتحدة. شيفرة أمان فولد مرخّصة بموجب رخصة أباتشي 2.0.",
     "home_title": "أمان فولد: مدير كلمات المرور والبطاقات مفتوح المصدر",
     "home_desc": "مدير مفتوح المصدر لا يطّلع على بياناتك، يحفظ كلمات المرور وبطاقات الدفع ورموز الدخول للأفراد والعائلات والفرق. مجاني على عدد غير محدود من الأجهزة.",
     "og_image_alt": "شعار أمان فولد وعبارة: كل ما تحفظه، مطويٌّ بأمان.",
@@ -463,5 +463,265 @@ AR = {
     "nf_h": "لم نعثر على هذه الصفحة",
     "nf_p": "ربما نُقلت. جرّب الصفحة الرئيسية.",
 }
+
+
+# ---- legal and support pages (beta launch) ------------------------------
+# Each page is a list of sections: (heading, [block, ...]). A block is a
+# paragraph string, or a list of strings for a bulleted list. {operator},
+# {law} and {support} are filled in by build.py from LEGAL there.
+
+EN.update({
+    "footer_terms": "Terms",
+    "footer_support": "Help and support",
+    "priv_desc": "What Amanfold collects through its apps, browser extension, website and beta waitlist, why, how long it is kept and how to delete it.",
+    "priv_updated": "Last updated 10 December 2026",
+    "priv_lead": "This notice covers the Amanfold apps, browser extension, sync service, this website and the beta waitlist. Amanfold is zero-knowledge: what you keep in your vault is encrypted on your device, and we cannot read it.",
+    "priv_sections": [
+        ("Who we are", [
+            "Amanfold is run by {operator}. Write to <span class=\"selectable\">privacy@amanfold.com</span> about anything in this notice.",
+        ]),
+        ("What we cannot see", [
+            "Everything in your vault is encrypted on your device before it is sent to us, with keys that never leave your devices in readable form. That includes item names, usernames, passwords, card numbers, notes, one-time codes and the websites they belong to. We cannot read it, and we could not hand it to anyone in readable form. Your master password never reaches us either: signing in uses a protocol (OPAQUE) that proves you know it without sending it.",
+        ]),
+        ("What your account stores on our server", [
+            [
+                "Your email address, to sign you in, send sign-up and recovery codes and warn you about security events on your account",
+                "Your encrypted vaults, and their size, so we can apply storage limits",
+                "Your public keys, and your private keys encrypted with keys only you hold",
+                "A sign-in record that lets the server check your password without knowing it",
+                "For each signed-in device: the device name you see in your device list, when it signed in and when it was last used",
+                "For shared vaults: which accounts are members and their roles, and the email addresses of people invited",
+                "Short-lived codes we email you, kept only in scrambled (hashed) form until they expire",
+            ],
+            "We do not store your IP address with your account. To stop abuse, the server counts requests per IP address in memory for a few minutes; this is never written to disk. Our web server keeps no access log.",
+        ]),
+        ("No tracking", [
+            "The apps, the browser extension and this website contain no analytics, no advertising, no crash reporting services and no third-party trackers. The website uses no cookies. We do not sell or share your data with advertisers or data brokers.",
+        ]),
+        ("How long we keep it", [
+            "Account data is kept until you delete your account. Deleting it removes your account, your vaults and your devices from our live server straight away. Shared vaults you own are deleted for everyone; shared vaults you joined stay with their other members. A device that is not used for 30 days is signed out, and every sign-in ends after 180 days. Our server is backed up in encrypted form and backups are kept for up to 24 months, so deleted data is gone from backups once those expire.",
+        ]),
+        ("The beta waitlist", [
+            "If you join the waitlist we store your email address, the language you signed up in, the plan you said interests you, whether you confirmed and the date. We use it only to invite you to the beta and send news about it. If you do not confirm within 7 days it is deleted automatically; a confirmed address is kept until you leave the list or the beta ends. To stop the form being used to send you unwanted email, we keep a scrambled (hashed) fingerprint of each address we have emailed, not the address itself, for 12 months. Every waitlist email has a link to leave, which deletes your entry straight away. When we invite you to the beta, we note the date and keep your address on the invitation list until you create your account or leave the list.",
+        ]),
+        ("Who else handles it", [
+            [
+                "Our hosting provider runs the server our service and this website live on.",
+                "Our email provider receives your address only to deliver our emails.",
+                "Encrypted backups are stored with a cloud storage provider. They are encrypted before they leave our server, so the provider cannot read them.",
+                "App stores (Apple, Google, Microsoft, Mozilla) handle downloads and updates under their own privacy policies.",
+            ],
+            "These providers may process data in countries other than yours.",
+        ]),
+        ("Children", [
+            "Amanfold is not meant for children under 13, or under the age your country sets for agreeing to online services. A parent can include a child in a family vault.",
+        ]),
+        ("Your rights", [
+            "You can ask what we hold about you, ask us to correct it, export it or delete it, and complain to your local data protection authority. You can delete your account yourself in the app (Settings, then Delete account), or follow the steps on our <a href=\"{support_url}#delete\">support page</a>. Write to <span class=\"selectable\">privacy@amanfold.com</span> for anything else.",
+        ]),
+        ("Changes", [
+            "If we change this notice we will update the date above. If a change affects how we use your account data, we will email account holders before it takes effect.",
+        ]),
+    ],
+    "terms_title": "Terms of service",
+    "terms_desc": "The terms for using the Amanfold beta: what it is, what you are responsible for, and what we promise.",
+    "terms_h1": "Terms of service",
+    "terms_updated": "Last updated 10 December 2026",
+    "terms_lead": "These are the terms for using Amanfold, written to be read. By creating an account you agree to them.",
+    "terms_sections": [
+        ("Who you are agreeing with", [
+            "These terms are between you and {operator} (\"Amanfold\", \"we\"). They cover the Amanfold apps, browser extension and sync service.",
+        ]),
+        ("Amanfold is in beta", [
+            "Amanfold is a public beta. It has been reviewed internally but not yet by an independent security auditor; we will commission that audit and publish the results before the beta label comes off. Features may change, and there may be bugs. Keep another copy of anything you cannot afford to lose.",
+        ]),
+        ("Your master password and recovery kit", [
+            "Your vault is encrypted with keys that only you hold. This is what keeps it private, and it means we cannot reset your master password or read your vault for you. If you lose your master password and your recovery kit, your data cannot be recovered by anyone, including us. Keep your recovery kit somewhere safe.",
+            "You are responsible for what happens on your devices while your vault is unlocked, and for who you invite into shared vaults.",
+        ]),
+        ("Price", [
+            "The beta is free. If we introduce paid plans, we will tell you in advance, and you will never be charged unless you choose a paid plan.",
+        ]),
+        ("Fair use", [
+            "Please do not:",
+            [
+                "try to break into the service or other people's accounts, or overload it",
+                "use invitations or shared vaults to send spam or harass people",
+                "use Amanfold to store or share material that is illegal where you live",
+            ],
+            "To find and report security issues, follow our <a href=\"{security_url}#s10\">reporting policy</a>; good-faith research that follows it is welcome.",
+            "Storage is limited to 40 MB per vault and 256 MB per account during the beta.",
+        ]),
+        ("Open source", [
+            "Amanfold's code is published under the Apache License 2.0, which gives you its own rights to use, change and share the code. These terms cover the service we run.",
+        ]),
+        ("Ending", [
+            "You can stop using Amanfold and delete your account at any time. We may suspend an account that breaks these terms or puts other users at risk, and we will tell you why unless the law prevents it. If we ever stop running the service, we will give account holders at least 60 days' notice by email.",
+        ]),
+        ("No warranty, and limits on liability", [
+            "During the beta the service is provided as it is, without promises that it will be uninterrupted or free of errors. To the extent the law allows, we are not liable for indirect or consequential loss, or for loss caused by a lost master password or recovery kit. Nothing in these terms takes away rights you have under consumer law where you live.",
+        ]),
+        ("Changes and law", [
+            "If we change these terms we will update the date above and email account holders about important changes before they take effect. These terms are governed by the law of {law}, without taking away the protection of the consumer law of the country you live in.",
+        ]),
+        ("Contact", [
+            "Write to <span class=\"selectable\">{support}</span>.",
+        ]),
+    ],
+    "help_title": "Help and support",
+    "help_desc": "Get help with Amanfold, report a bug, recover your account or delete it.",
+    "help_h1": "Help and support",
+    "help_lead": "We answer in English and Arabic, usually within two working days during the beta.",
+    "help_sections": [
+        ("Contact us", [
+            "Write to <span class=\"selectable\">{support}</span>. Never send us your master password, Secret Key or recovery words: we will never ask for them.",
+        ]),
+        ("Report a bug", [
+            "Open an issue on <a href=\"{issues_url}\" rel=\"noopener\">GitHub</a>, or email us. Issues are public, so do not include anything from your vault. Tell us which app and version you use (Settings shows it) and what you did just before the problem.",
+        ]),
+        ("Report a security issue", [
+            "Please report it privately, following our <a href=\"{security_url}#s10\">reporting policy</a>, not in a public issue.",
+        ]),
+        ("Forgot your master password", [
+            "Use your recovery kit. On the sign-in screen, choose to recover your account; you will need a code we email you, your 24 recovery words and your Secret Key. Without the recovery kit nobody, not even Amanfold, can open your vault.",
+        ]),
+        ("Delete your account", [
+            "In the app or browser extension, open Settings, then Account, then Delete account. This deletes your account, your vaults and your devices from our server straight away. Shared vaults you own are deleted for everyone; shared vaults you joined stay with their other members.",
+            "If you can no longer sign in, email <span class=\"selectable\">{support}</span> from the address of your account and ask us to delete it. We will email that address to confirm, and delete the account within 30 days of your confirmation. Encrypted backups expire within 24 months.",
+        ]),
+        ("Leave the beta waitlist", [
+            "Use the link in any waitlist email, or write to <span class=\"selectable\">privacy@amanfold.com</span>.",
+        ]),
+    ],
+})
+
+AR.update({
+    "footer_terms": "الشروط",
+    "footer_support": "المساعدة والدعم",
+    "priv_desc": "ما يجمعه أمان فولد عبر تطبيقاته وإضافة المتصفح والموقع وقائمة انتظار النسخة التجريبية، ولماذا، ومدة الاحتفاظ به، وكيفية حذفه.",
+    "priv_updated": "آخر تحديث: 10 ديسمبر 2026",
+    "priv_lead": "يغطي هذا الإشعار تطبيقات أمان فولد وإضافة المتصفح وخدمة المزامنة وهذا الموقع وقائمة انتظار النسخة التجريبية. أمان فولد لا يطّلع على بياناتك: ما تحفظه في خزنتك يُشفَّر على جهازك، ولا نستطيع قراءته.",
+    "priv_sections": [
+        ("مَن نحن", [
+            "يدير أمان فولد {operator}. راسلنا على <span class=\"selectable\" dir=\"ltr\">privacy@amanfold.com</span> بشأن أي شيء في هذا الإشعار.",
+        ]),
+        ("ما لا نستطيع رؤيته", [
+            "كل ما في خزنتك يُشفَّر على جهازك قبل إرساله إلينا، بمفاتيح لا تغادر أجهزتك بصورة مقروءة. يشمل ذلك أسماء العناصر وأسماء المستخدمين وكلمات المرور وأرقام البطاقات والملاحظات والرموز المؤقتة والمواقع التي تخصّها. لا نستطيع قراءته، ولا نستطيع تسليمه لأحد بصورة مقروءة. ولا تصل إلينا كلمة مرورك الرئيسية أيضًا: يستخدم تسجيل الدخول بروتوكولًا (OPAQUE) يثبت أنك تعرفها دون إرسالها.",
+        ]),
+        ("ما يحفظه حسابك على خادمنا", [
+            [
+                "عنوان بريدك الإلكتروني، لتسجيل دخولك وإرسال رموز التسجيل والاسترداد وتنبيهك إلى الأحداث الأمنية في حسابك",
+                "خزائنك المشفّرة وحجمها، لتطبيق حدود التخزين",
+                "مفاتيحك العامة، ومفاتيحك الخاصة مشفّرةً بمفاتيح لا يملكها غيرك",
+                "سجل دخول يتيح للخادم التحقق من كلمة مرورك دون أن يعرفها",
+                "لكل جهاز مسجَّل الدخول: اسم الجهاز الذي تراه في قائمة أجهزتك، ووقت تسجيل دخوله وآخر استخدام له",
+                "للخزائن المشتركة: الحسابات الأعضاء وأدوارها، وعناوين البريد الإلكتروني لمن دُعوا إليها",
+                "رموز قصيرة الأجل نرسلها إليك بالبريد، لا نحفظها إلا بصورة مُجزّأة (hash) حتى تنتهي صلاحيتها",
+            ],
+            "لا نحفظ عنوان IP الخاص بك مع حسابك. ولمنع إساءة الاستخدام، يعدّ الخادم الطلبات لكل عنوان IP في الذاكرة لبضع دقائق، ولا يُكتب ذلك على القرص أبدًا. ولا يحتفظ خادم الويب لدينا بسجل للزيارات.",
+        ]),
+        ("لا تتبّع", [
+            "لا تحتوي التطبيقات ولا إضافة المتصفح ولا هذا الموقع على أدوات تحليل ولا إعلانات ولا خدمات لتقارير الأعطال ولا أدوات تتبّع من جهات خارجية. ولا يستخدم الموقع ملفات تعريف الارتباط. لا نبيع بياناتك ولا نشاركها مع المعلنين أو تجّار البيانات.",
+        ]),
+        ("مدة الاحتفاظ", [
+            "نحتفظ ببيانات الحساب حتى تحذفه. حذفه يزيل حسابك وخزائنك وأجهزتك من خادمنا فورًا. الخزائن المشتركة التي تملكها تُحذف للجميع، أما الخزائن التي انضممت إليها فتبقى مع أعضائها الآخرين. يُسجَّل خروج أي جهاز لا يُستخدم 30 يومًا، وينتهي كل تسجيل دخول بعد 180 يومًا. ويُنسخ خادمنا احتياطيًا بصورة مشفّرة وتُحفظ النسخ الاحتياطية حتى 24 شهرًا، فتختفي البيانات المحذوفة منها حين تنتهي.",
+        ]),
+        ("قائمة انتظار النسخة التجريبية", [
+            "إن انضممت إلى القائمة نحفظ عنوان بريدك الإلكتروني واللغة التي سجّلت بها والخطة التي ذكرت أنها تهمّك وهل أكّدت التسجيل وتاريخه. نستخدمه فقط لدعوتك إلى النسخة التجريبية وإرسال أخبارها. إن لم تؤكّد خلال 7 أيام يُحذف تلقائيًا، ويبقى العنوان المؤكَّد حتى تغادر القائمة أو تنتهي النسخة التجريبية. ولمنع استخدام النموذج لإرسال رسائل غير مرغوب فيها إليك، نحتفظ لمدة 12 شهرًا ببصمة مُجزّأة (hash) لكل عنوان راسلناه، لا بالعنوان نفسه. وفي كل رسالة من القائمة رابط للمغادرة يحذف تسجيلك فورًا. وحين ندعوك إلى النسخة التجريبية نسجّل التاريخ ونُبقي عنوانك في قائمة الدعوات حتى تنشئ حسابك أو تغادر القائمة.",
+        ]),
+        ("مَن يتعامل معها أيضًا", [
+            [
+                "مزوّد الاستضافة يشغّل الخادم الذي تعمل عليه خدمتنا وهذا الموقع.",
+                "مزوّد البريد يتلقى عنوانك فقط لتوصيل رسائلنا.",
+                "تُحفظ النسخ الاحتياطية المشفّرة لدى مزوّد تخزين سحابي. تُشفَّر قبل أن تغادر خادمنا، فلا يستطيع المزوّد قراءتها.",
+                "متاجر التطبيقات (Apple وGoogle وMicrosoft وMozilla) تتولى التنزيل والتحديثات وفق سياسات الخصوصية الخاصة بها.",
+            ],
+            "قد يعالج هؤلاء المزوّدون البيانات في بلدان غير بلدك.",
+        ]),
+        ("الأطفال", [
+            "أمان فولد ليس موجّهًا للأطفال دون 13 عامًا، أو دون السن التي يحددها بلدك للموافقة على الخدمات الإلكترونية. ويمكن للوالدين إضافة طفل إلى خزنة عائلية.",
+        ]),
+        ("حقوقك", [
+            "يمكنك أن تسأل عمّا نحتفظ به عنك، وأن تطلب تصحيحه أو تصديره أو حذفه، وأن تشتكي إلى هيئة حماية البيانات في بلدك. يمكنك حذف حسابك بنفسك من التطبيق (الإعدادات، ثم حذف الحساب)، أو اتباع الخطوات في <a href=\"{support_url}#delete\">صفحة الدعم</a>. وراسلنا على <span class=\"selectable\" dir=\"ltr\">privacy@amanfold.com</span> لأي أمر آخر.",
+        ]),
+        ("التغييرات", [
+            "إن غيّرنا هذا الإشعار نحدّث التاريخ أعلاه. وإن أثّر تغيير في طريقة استخدامنا لبيانات حسابك، نراسل أصحاب الحسابات قبل سريانه.",
+        ]),
+    ],
+    "terms_title": "شروط الخدمة",
+    "terms_desc": "شروط استخدام النسخة التجريبية من أمان فولد: ما هي، وما تتحمّله أنت، وما نتعهّد به.",
+    "terms_h1": "شروط الخدمة",
+    "terms_updated": "آخر تحديث: 10 ديسمبر 2026",
+    "terms_lead": "هذه شروط استخدام أمان فولد، كُتبت لتُقرأ. بإنشائك حسابًا فإنك توافق عليها.",
+    "terms_sections": [
+        ("مع مَن تتفق", [
+            "هذه الشروط بينك وبين {operator} (\"أمان فولد\"، \"نحن\"). وهي تغطي تطبيقات أمان فولد وإضافة المتصفح وخدمة المزامنة.",
+        ]),
+        ("أمان فولد نسخة تجريبية", [
+            "أمان فولد نسخة تجريبية عامة. راجعناه داخليًا لكنه لم يخضع بعد لتدقيق أمني مستقل؛ سنكلّف جهة مستقلة بهذا التدقيق وننشر نتائجه قبل إزالة وصف \"تجريبي\". قد تتغير الميزات، وقد توجد أخطاء. احتفظ بنسخة أخرى من أي شيء لا تستطيع تحمّل فقدانه.",
+        ]),
+        ("كلمة مرورك الرئيسية ومجموعة الاسترداد", [
+            "تُشفَّر خزنتك بمفاتيح لا يملكها غيرك. هذا ما يحفظ خصوصيتها، ويعني أننا لا نستطيع إعادة تعيين كلمة مرورك الرئيسية أو قراءة خزنتك نيابةً عنك. إن فقدت كلمة مرورك الرئيسية ومجموعة الاسترداد معًا، فلا يستطيع أحد استعادة بياناتك، ولا نحن. احفظ مجموعة الاسترداد في مكان آمن.",
+            "أنت مسؤول عمّا يحدث على أجهزتك أثناء فتح خزنتك، وعمّن تدعوهم إلى الخزائن المشتركة.",
+        ]),
+        ("السعر", [
+            "النسخة التجريبية مجانية. إن أضفنا خططًا مدفوعة فسنخبرك مسبقًا، ولن تُحاسَب أبدًا ما لم تختر خطة مدفوعة.",
+        ]),
+        ("الاستخدام العادل", [
+            "نرجو ألّا:",
+            [
+                "تحاول اختراق الخدمة أو حسابات الآخرين، أو إغراقها بالطلبات",
+                "تستخدم الدعوات أو الخزائن المشتركة لإرسال رسائل مزعجة أو مضايقة الناس",
+                "تستخدم أمان فولد لحفظ أو مشاركة محتوى غير قانوني في بلدك",
+            ],
+            "لاكتشاف الثغرات الأمنية والإبلاغ عنها، اتبع <a href=\"{security_url}#s10\">سياسة الإبلاغ</a> لدينا؛ ونرحّب بالبحث بحسن نية الذي يلتزم بها.",
+            "التخزين محدود بـ 40 ميغابايت لكل خزنة و256 ميغابايت لكل حساب خلال النسخة التجريبية.",
+        ]),
+        ("مفتوح المصدر", [
+            "شيفرة أمان فولد منشورة بموجب رخصة أباتشي 2.0، التي تمنحك حقوقها الخاصة في استخدام الشيفرة وتعديلها ومشاركتها. أما هذه الشروط فتغطي الخدمة التي نشغّلها.",
+        ]),
+        ("الإنهاء", [
+            "يمكنك التوقف عن استخدام أمان فولد وحذف حسابك في أي وقت. وقد نوقف حسابًا يخالف هذه الشروط أو يعرّض مستخدمين آخرين للخطر، وسنخبرك بالسبب ما لم يمنعنا القانون. وإن توقفنا يومًا عن تشغيل الخدمة، نُخطر أصحاب الحسابات بالبريد قبل 60 يومًا على الأقل.",
+        ]),
+        ("لا ضمانات، وحدود المسؤولية", [
+            "خلال النسخة التجريبية تُقدَّم الخدمة كما هي، دون وعود بأنها ستعمل دون انقطاع أو أخطاء. وبالقدر الذي يسمح به القانون، لسنا مسؤولين عن الخسائر غير المباشرة أو التبعية، ولا عن الخسارة الناتجة عن فقدان كلمة المرور الرئيسية أو مجموعة الاسترداد. ولا شيء في هذه الشروط يسلبك حقوقًا يمنحك إياها قانون حماية المستهلك في بلدك.",
+        ]),
+        ("التغييرات والقانون", [
+            "إن غيّرنا هذه الشروط نحدّث التاريخ أعلاه، ونراسل أصحاب الحسابات بشأن التغييرات المهمة قبل سريانها. تخضع هذه الشروط لقانون {law}، دون المساس بحماية قانون المستهلك في البلد الذي تعيش فيه.",
+        ]),
+        ("التواصل", [
+            "راسلنا على <span class=\"selectable\" dir=\"ltr\">{support}</span>.",
+        ]),
+    ],
+    "help_title": "المساعدة والدعم",
+    "help_desc": "احصل على المساعدة في أمان فولد، أو أبلغ عن خطأ، أو استرد حسابك أو احذفه.",
+    "help_h1": "المساعدة والدعم",
+    "help_lead": "نردّ بالعربية والإنجليزية، عادةً خلال يومَي عمل في أثناء النسخة التجريبية.",
+    "help_sections": [
+        ("تواصل معنا", [
+            "راسلنا على <span class=\"selectable\" dir=\"ltr\">{support}</span>. لا ترسل إلينا أبدًا كلمة مرورك الرئيسية أو المفتاح السري أو كلمات الاسترداد: لن نطلبها منك أبدًا.",
+        ]),
+        ("أبلغ عن خطأ", [
+            "افتح بلاغًا على <a href=\"{issues_url}\" rel=\"noopener\">GitHub</a>، أو راسلنا. البلاغات علنية، فلا تضع فيها أي شيء من خزنتك. أخبرنا بالتطبيق وإصداره (تجده في الإعدادات) وبما فعلته قبل المشكلة مباشرةً.",
+        ]),
+        ("أبلغ عن ثغرة أمنية", [
+            "نرجو الإبلاغ عنها بشكل خاص وفق <a href=\"{security_url}#s10\">سياسة الإبلاغ</a> لدينا، لا في بلاغ علني.",
+        ]),
+        ("نسيت كلمة مرورك الرئيسية", [
+            "استخدم مجموعة الاسترداد. في شاشة تسجيل الدخول اختر استرداد الحساب؛ ستحتاج إلى رمز نرسله إلى بريدك، وكلمات الاسترداد الأربع والعشرين، والمفتاح السري. بدون مجموعة الاسترداد لا يستطيع أحد فتح خزنتك، ولا أمان فولد نفسه.",
+        ]),
+        ("احذف حسابك", [
+            "في التطبيق أو إضافة المتصفح، افتح الإعدادات، ثم الحساب، ثم حذف الحساب. يحذف ذلك حسابك وخزائنك وأجهزتك من خادمنا فورًا. الخزائن المشتركة التي تملكها تُحذف للجميع، أما الخزائن التي انضممت إليها فتبقى مع أعضائها الآخرين.",
+            "إن لم تعد تستطيع تسجيل الدخول، راسل <span class=\"selectable\" dir=\"ltr\">{support}</span> من عنوان بريد حسابك واطلب حذفه. سنراسل ذلك العنوان للتأكيد، ونحذف الحساب خلال 30 يومًا من تأكيدك. وتنتهي النسخ الاحتياطية المشفّرة خلال 24 شهرًا.",
+        ]),
+        ("مغادرة قائمة الانتظار", [
+            "استخدم الرابط في أي رسالة من القائمة، أو راسلنا على <span class=\"selectable\" dir=\"ltr\">privacy@amanfold.com</span>.",
+        ]),
+    ],
+})
+
+for _t in (EN, AR):
+    for _k in [k for k in _t if k.startswith("priv_") and k[5:6].isdigit()]:
+        del _t[_k]
 
 assert EN.keys() == AR.keys(), EN.keys() ^ AR.keys()
