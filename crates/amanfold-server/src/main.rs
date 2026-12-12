@@ -157,15 +157,22 @@ impl CliMail {
 }
 
 fn invite_link(arabic: bool) -> String {
-    let base = env("AMANFOLD_INVITE_URL")
-        .or_else(|| env("AMANFOLD_SITE_URL"))
-        .unwrap_or_else(|| Config::default().site_url);
-    let base = base.trim_end_matches('/');
-    // The website keeps Arabic pages under /ar/.
-    if arabic && env("AMANFOLD_INVITE_URL").is_none() {
-        format!("{base}/ar/")
+    // AMANFOLD_INVITE_URL replaces the link for both languages. Otherwise it
+    // is the website's "Get Amanfold" page (store links), which keeps its
+    // Arabic twin under /ar/.
+    if let Some(url) = env("AMANFOLD_INVITE_URL") {
+        return url;
+    }
+    let base = env("AMANFOLD_SITE_URL").unwrap_or_else(|| Config::default().site_url);
+    get_page(&base, arabic)
+}
+
+fn get_page(site: &str, arabic: bool) -> String {
+    let site = site.trim_end_matches('/');
+    if arabic {
+        format!("{site}/ar/get/")
     } else {
-        format!("{base}/")
+        format!("{site}/get/")
     }
 }
 
@@ -404,4 +411,21 @@ fn serve() {
         .await
         .unwrap_or_else(|e| fail(e));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::get_page;
+
+    #[test]
+    fn invitation_links_go_to_the_get_page() {
+        assert_eq!(
+            get_page("https://amanfold.com", false),
+            "https://amanfold.com/get/"
+        );
+        assert_eq!(
+            get_page("https://amanfold.com/", true),
+            "https://amanfold.com/ar/get/"
+        );
+    }
 }

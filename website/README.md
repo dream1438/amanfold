@@ -29,6 +29,7 @@ CI rebuilds the site and fails if `site/` is out of date.
 | `/` | `/ar/` | Home: problems we fix, features, security summary, pricing, questions, waitlist |
 | `/security/` | `/ar/security/` | Plain-language security explainer, audit status, how to report issues |
 | `/privacy/` | `/ar/privacy/` | Privacy notice for the site and waitlist |
+| `/get/` | `/ar/get/` | "Get Amanfold": store links (fill in `STORES` in `build.py` as each store approves), linked from the beta invitation email; `noindex` |
 | `/beta/confirm/` | `/ar/beta/confirm/` | Opened from the waitlist email |
 | `/beta/leave/` | `/ar/beta/leave/` | Leave the waitlist |
 
