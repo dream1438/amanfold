@@ -45,8 +45,16 @@ pub struct Limits {
     pub verify_ip: Rule,
     /// Invitations sent per account.
     pub invites_account: Rule,
-    /// Waitlist confirmation emails per day across all addresses.
+    /// Waitlist confirmation emails per day across all addresses. Also
+    /// counted in `mail_global`; keep it well below that so the waitlist
+    /// cannot use up the mail that sign-up and recovery codes need.
     pub waitlist_global: Rule,
+    /// Every email the server sends (codes, notices, vault invitations,
+    /// waitlist), per day across all addresses. Set it just under the mail
+    /// provider's daily sending limit: going over gets the mailbox blocked,
+    /// and then no code arrives for anyone. Past it, requests that would
+    /// send mail are answered 429 and tried again later.
+    pub mail_global: Rule,
     /// Requests of any kind per client address (IPv6: per /64). Generous:
     /// a household or office behind one address shares it.
     pub api_ip: Rule,
@@ -69,6 +77,7 @@ impl Default for Limits {
             verify_ip: Rule::new(30, 300),
             invites_account: Rule::new(50, 86_400),
             waitlist_global: Rule::new(1000, 86_400),
+            mail_global: Rule::new(5000, 86_400),
             api_ip: Rule::new(1200, 60),
             api_token: Rule::new(600, 60),
             upload_mib_account: Rule::new(512, 3600),

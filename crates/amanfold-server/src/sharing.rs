@@ -70,6 +70,7 @@ pub async fn invite(
     // Also per recipient, so many accounts cannot flood one inbox.
     st.limiter
         .hit(&format!("mail-email:{email}"), st.cfg.limits.mail_email)?;
+    st.limiter.hit("mail-global", st.cfg.limits.mail_global)?;
     let role = req.role;
     let e = email.clone();
     let (invite_id, from) = st

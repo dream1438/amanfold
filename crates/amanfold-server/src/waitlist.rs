@@ -182,6 +182,10 @@ pub async fn join(
                 .limiter
                 .hit("waitlist-global", s.cfg.limits.waitlist_global)
                 .is_ok()
+            && s
+                .limiter
+                .hit("mail-global", s.cfg.limits.mail_global)
+                .is_ok()
         {
             let site = s.cfg.site_url.trim_end_matches('/');
             let prefix = if lang == "en" {
