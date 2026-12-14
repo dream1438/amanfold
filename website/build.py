@@ -50,6 +50,21 @@ LEGAL = {
 }
 PREVIEW = "--preview" in sys.argv
 
+# Store pages for the "Get Amanfold" page (/get/), linked from the beta
+# invitation email. Fill in each address once that store has approved the
+# listing; until then the page shows "Coming soon" for it.
+STORES = {
+    "phone": [
+        ("App Store (iPhone, iPad)", None),
+        ("Google Play (Android)", None),
+    ],
+    "browser": [
+        ("Chrome Web Store (Chrome, Brave, Opera, Vivaldi)", None),
+        ("Microsoft Edge Add-ons", None),
+        ("Firefox Add-ons", None),
+    ],
+}
+
 # page id -> path inside a language root ("" = home)
 PAGES = {
     "home": "",
@@ -57,6 +72,7 @@ PAGES = {
     "privacy": "privacy/",
     "terms": "terms/",
     "support": "support/",
+    "get": "get/",
     "confirm": "beta/confirm/",
     "leave": "beta/leave/",
 }
@@ -675,6 +691,40 @@ def support(t, frm):
     return doc_page(t, frm, "support", "help", t["footer_support"])
 
 
+def get_page(t, frm):
+    """Where the beta invitation email's button goes: the store links."""
+
+    def group(key):
+        rows = []
+        for name, url in STORES[key]:
+            if url:
+                action = f'<a class="btn btn-sm" href="{url}" rel="noopener">{t["get_title"]}</a>'
+            else:
+                action = f'<span class="tag tag-muted">{t["get_soon"]}</span>'
+            rows.append(f'<li><span dir="ltr">{name}</span>{action}</li>')
+        return f'<h2>{t["get_" + key]}</h2><ul class="get-list">{"".join(rows)}</ul>'
+
+    soon = any(url is None for g in STORES.values() for _, url in g)
+    steps = "".join(f"<li>{x}</li>" for x in t["get_steps"].split("|"))
+    body = f"""
+<section class="page-head">
+  <div class="wrap narrow">
+    <h1>{t["get_h1"]}</h1>
+    <p class="lead">{t["get_lead"]}</p>
+  </div>
+</section>
+<div class="wrap narrow"><article class="doc">
+  <section id="stores">{group("phone")}{group("browser")}
+  {f'<p class="muted small">{t["get_soon_note"]}</p>' if soon else ""}</section>
+  <section id="steps"><h2>{t["get_steps_h"]}</h2><ol>{steps}</ol></section>
+  <p class="callout">{t["get_not_invited"]} <a href="{href(t, "home", frm, "#join")}">{t["nav_join"]}</a></p>
+  <p>{t["get_help"]} <a href="{href(t, "support", frm)}">{t["footer_support"]}</a></p>
+</article></div>
+"""
+    # Not for search engines: it is the invitation landing page.
+    return layout(t, "get", frm, t["get_title"] + " · Amanfold", t["get_desc"], body, robots="noindex,nofollow")
+
+
 def status_page(t, frm, page, title, inner, action):
     body = f"""
 <section class="status">
@@ -766,6 +816,7 @@ def main():
         "privacy": privacy,
         "terms": terms,
         "support": support,
+        "get": get_page,
         "confirm": confirm,
         "leave": leave,
     }

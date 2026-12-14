@@ -15,6 +15,7 @@
 // one of those people.
 
 import { Api, ApiError, checkServerUrl } from "./api.ts";
+import { serial } from "./queue.ts";
 import { loadCore, type Account, type LocalVault } from "./core.ts";
 import { fromB64, toB64 } from "../shared/b64.ts";
 import {
@@ -63,13 +64,7 @@ let kit: { secretKey: string; recoveryWords: string; email: string } | undefined
 let syncError: string | undefined;
 /** Shared vaults whose key came from someone not yet verified. */
 let waiting: WaitingView[] = [];
-let chain: Promise<unknown> = Promise.resolve();
-
-export function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const run = chain.then(fn, fn);
-  chain = run.catch(() => undefined);
-  return run;
-}
+export { serial } from "./queue.ts";
 
 function fail(name: string, message = name): never {
   throw Object.assign(new Error(message), { name });
@@ -225,7 +220,7 @@ export async function unlock(password: string) {
   await lock();
   open = openAll(account, stored);
   await rememberUnlock(account);
-  void sync().catch(() => undefined);
+  sync();
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +365,8 @@ export async function signout() {
  * server wants a signature with the account's private key, so a stolen
  * session token alone cannot do this. Needs the vault unlocked.
  */
+// Runs inside the router's queue like every request, so no sync or edit can
+// interleave with it. Do not wrap it in `serial` again: see queue.ts.
 export async function deleteAccount(): Promise<void> {
   const o = await need();
   const stored = (await getAccount()) ?? fail("NoAccount");
@@ -488,7 +485,7 @@ export async function create(kind: ItemKind, fields: FieldInput[], vaultId?: str
   const id = saved.id;
   await saveLocal(target, id, saved.record);
   saved.free();
-  void sync().catch(() => undefined);
+  sync();
   return id;
 }
 
@@ -498,7 +495,7 @@ export async function update(id: string, set: FieldInput[], remove: string[]) {
   const saved = found.vault.updateItem(id, set, remove);
   await saveLocal(found.vaultId, id, saved.record);
   saved.free();
-  void sync().catch(() => undefined);
+  sync();
 }
 
 export async function trash(id: string, trashed: boolean) {
@@ -507,16 +504,20 @@ export async function trash(id: string, trashed: boolean) {
   const saved = found.vault.setTrashed(id, trashed);
   await saveLocal(found.vaultId, id, saved.record);
   saved.free();
-  void sync().catch(() => undefined);
+  sync();
 }
 
 // ---------------------------------------------------------------------------
 // Sync
 // ---------------------------------------------------------------------------
 
-/** Sync in the background, after the current operation. */
-export function sync(): Promise<void> {
-  return serial(syncNow);
+/**
+ * Sync in the background, after the current operation. Returns nothing on
+ * purpose: code inside the queue that waited for this would never finish
+ * (see queue.ts). Use `syncNow()` to sync as part of the current operation.
+ */
+export function sync(): void {
+  void serial(syncNow, "sync").catch(() => undefined);
 }
 
 function remember(e: unknown) {
@@ -872,7 +873,7 @@ export async function createVault(name: string, kind: "family" | "team") {
   stored.vaults[id] = { id, role: "owner", grant, granter: "", cache: toB64(vault.exportCache()), seq: 0, pending: { [info.id]: toB64(info.record) } };
   info.free();
   await putAccount(stored);
-  void sync().catch(() => undefined);
+  sync();
   return id;
 }
 
@@ -964,7 +965,7 @@ export async function verify(vaultId: string, accountId: string, fingerprint: st
     }
   }
   // A vault waiting for this person's key can open now.
-  void sync().catch(() => undefined);
+  sync();
 }
 
 export async function setRole(vaultId: string, accountId: string, role: Role) {

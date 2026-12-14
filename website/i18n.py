@@ -725,3 +725,34 @@ for _t in (EN, AR):
         del _t[_k]
 
 assert EN.keys() == AR.keys(), EN.keys() ^ AR.keys()
+
+# "Get Amanfold" page, linked from the beta invitation email.
+EN.update({
+    "get_title": "Get Amanfold",
+    "get_desc": "Install Amanfold on your phone or in your browser and create your beta account.",
+    "get_h1": "Install Amanfold",
+    "get_lead": "Your place in the beta is ready. Install Amanfold where you need it, choose Create account and use the email address your invitation was sent to.",
+    "get_phone": "Phone",
+    "get_browser": "Browser extension",
+    "get_soon": "Coming soon",
+    "get_soon_note": "Stores marked coming soon are still reviewing Amanfold. We will email you when it is there.",
+    "get_steps_h": "After you install",
+    "get_steps": "Choose Create account and enter the email address your invitation was sent to.|Pick a master password you can remember. Nobody, not even Amanfold, can reset it.|Save your recovery kit (print it or keep the file somewhere safe, away from this device).|Install Amanfold on your other devices and sign in with your email, master password and Secret Key.",
+    "get_not_invited": "Not invited yet? Join the waitlist on the home page and we will invite you in a coming wave.",
+    "get_help": "Something not working?",
+})
+
+AR.update({
+    "get_title": "احصل على أمان فولد",
+    "get_desc": "ثبّت أمان فولد على هاتفك أو في متصفحك وأنشئ حسابك في النسخة التجريبية.",
+    "get_h1": "ثبّت أمان فولد",
+    "get_lead": "مكانك في النسخة التجريبية جاهز. ثبّت أمان فولد حيث تحتاجه، واختر إنشاء حساب واستخدم عنوان البريد الذي وصلتك عليه الدعوة.",
+    "get_phone": "الهاتف",
+    "get_browser": "إضافة المتصفح",
+    "get_soon": "قريبًا",
+    "get_soon_note": "المتاجر المعلَّمة بـ«قريبًا» ما زالت تراجع أمان فولد. سنراسلك عندما يصبح متاحًا فيها.",
+    "get_steps_h": "بعد التثبيت",
+    "get_steps": "اختر إنشاء حساب وأدخل عنوان البريد الذي وصلتك عليه الدعوة.|اختر كلمة مرور رئيسية تتذكرها. لا يستطيع أحد إعادة تعيينها، ولا أمان فولد نفسه.|احفظ مجموعة الاسترداد (اطبعها أو احفظ الملف في مكان آمن بعيدًا عن هذا الجهاز).|ثبّت أمان فولد على أجهزتك الأخرى وسجّل الدخول ببريدك وكلمة مرورك الرئيسية ومفتاحك السري.",
+    "get_not_invited": "لم تصلك دعوة بعد؟ انضم إلى قائمة الانتظار من الصفحة الرئيسية وسندعوك في دفعة قادمة.",
+    "get_help": "هل هناك ما لا يعمل؟",
+})
