@@ -377,6 +377,17 @@ Sign-up is invite-only while `AMANFOLD_SIGNUP=invite` (the default in
 memory (`docker stats`) for a day or two, then invite the next. Set
 `AMANFOLD_SIGNUP=open` and run `docker compose up -d` to let anyone in.
 
+Before every update of the live server, review what changed since the last
+deploy: run Claude Code's `/security-review` on the commits between the
+deployed build and the one about to go out (for example
+`git diff <deployed>..<new>`), and check that CI and the weekly `audit`
+workflow are green. Fix anything High or Critical first.
+
+Dependencies: Dependabot opens grouped update pull requests every Monday
+(`.github/dependabot.yml`), and the `audit` workflow checks `main` against
+the latest advisories each week even when nothing else changed. Merge
+security updates promptly, then deploy as above.
+
 Ubuntu installs security updates every night and reboots at 04:00 server
 time when a kernel update needs it; the containers come back on their own.
 
