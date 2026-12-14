@@ -1,0 +1,38 @@
+# Weekly dependency audit.
+#
+# CI already runs `cargo audit` on every push and pull request, but a new
+# advisory published in a quiet week would go unnoticed until the next change.
+# This checks main every Monday (and on demand) against the latest advisory
+# databases: RustSec for the Rust crates, npm for the extension's build tools.
+# A failure makes the run fail, which GitHub emails to the repository owner.
+# Reviewed exceptions live in .cargo/audit.toml (see docs/SECURITY.md).
+name: audit
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit Rust dependencies
+        run: cargo audit
+
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Audit extension dependencies
+        working-directory: extension
+        run: npm audit --audit-level=moderate

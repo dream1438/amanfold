@@ -362,3 +362,11 @@ jobs:
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit dependencies
         run: cargo audit
+      # The extension has no runtime npm dependencies, but its build tools
+      # (esbuild, TypeScript) shape the code that ships, so audit them too.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Audit extension dependencies
+        working-directory: extension
+        run: npm audit --audit-level=moderate
