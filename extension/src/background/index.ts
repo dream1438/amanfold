@@ -120,6 +120,18 @@ chrome.tabs.onRemoved.addListener((tabId) => captured.delete(tabId));
 // ---------------------------------------------------------------------------
 
 chrome.alarms.create("tick", { periodInMinutes: 1 });
+// Background sync runs every 5 minutes, at a minute picked once at random
+// per browser (kept across service worker restarts), so a large number of
+// installs do not all call the server in the same minute.
+const SYNC_EVERY_MIN = 5;
+async function syncSlot(): Promise<number> {
+  const got = await chrome.storage.local.get("syncSlot");
+  const v = got.syncSlot;
+  if (typeof v === "number" && Number.isInteger(v) && v >= 0 && v < SYNC_EVERY_MIN) return v;
+  const slot = Math.floor(Math.random() * SYNC_EVERY_MIN);
+  await chrome.storage.local.set({ syncSlot: slot });
+  return slot;
+}
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === CLEAR_CLIPBOARD) {
     void clearClipboard();
@@ -129,7 +141,7 @@ chrome.alarms.onAlarm.addListener((a) => {
   void s.serial(async () => {
     await s.autoLockCheck();
     const minute = new Date().getMinutes();
-    if (minute % 5 === 0 && (await s.unlocked())) await s.syncNow().catch(() => undefined);
+    if (minute % SYNC_EVERY_MIN === (await syncSlot()) && (await s.unlocked())) await s.syncNow().catch(() => undefined);
   });
 });
 

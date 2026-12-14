@@ -3,7 +3,7 @@
 //! Mail never contains vault data. Sending happens in the background so the
 //! response time does not reveal whether an address has an account.
 
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
@@ -406,11 +406,39 @@ impl SmtpMailer {
     /// commands, which report each delivery).
     pub async fn deliver(&self, to: &str, mail: Mail) -> Result<(), String> {
         let msg = self.message(to, mail)?;
-        self.transport
-            .send(msg)
+        send_with_retry(&self.transport, msg)
             .await
-            .map(|_| ())
             .map_err(|e| format!("delivery failed: {e}"))
+    }
+}
+
+/// Waits before each retry of a failed delivery.
+const RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+];
+
+/// Send, trying again with growing waits when the failure may pass (the
+/// provider is busy, rate-limits us, or the connection dropped). A permanent
+/// refusal (bad address, rejected message) is not retried.
+async fn send_with_retry(
+    t: &AsyncSmtpTransport<Tokio1Executor>,
+    msg: Message,
+) -> Result<(), lettre::transport::smtp::Error> {
+    let mut waits = RETRY_WAITS.iter();
+    loop {
+        match t.send(msg.clone()).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.is_permanent() || e.is_client() => return Err(e),
+            Err(e) => match waits.next() {
+                Some(w) => {
+                    tracing::warn!(error = %e, wait_secs = w.as_secs(), "email delivery failed, retrying");
+                    tokio::time::sleep(*w).await;
+                }
+                None => return Err(e),
+            },
+        }
     }
 }
 
@@ -425,7 +453,7 @@ impl Mailer for SmtpMailer {
         };
         let t = self.transport.clone();
         tokio::spawn(async move {
-            if let Err(e) = t.send(msg).await {
+            if let Err(e) = send_with_retry(&t, msg).await {
                 tracing::error!(error = %e, "email delivery failed");
             }
         });

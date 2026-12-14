@@ -322,6 +322,8 @@ pub async fn signup_email(
     if !st.cfg.require_email_verification {
         return Ok(accepted());
     }
+    // Every branch below sends one email (a code or a notice).
+    st.limiter.hit("mail-global", st.cfg.limits.mail_global)?;
     // After the response, so its timing does not tell whether the address
     // has an account (only the new-account branch writes a code).
     let s = st.clone();
@@ -903,6 +905,9 @@ pub async fn recovery_email(
     if !st.cfg.require_email_verification {
         return Ok(accepted());
     }
+    // Counted for every request, known address or not, so the answer
+    // cannot tell whether the address has an account.
+    st.limiter.hit("mail-global", st.cfg.limits.mail_global)?;
     // After the response: only a known address writes a code (S21).
     let s = st.clone();
     st.after_response(async move {

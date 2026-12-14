@@ -29,6 +29,8 @@
 //! | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, for links in waitlist emails. |
 //! | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser. |
 //! | `AMANFOLD_SIGNUP` | `open` | `invite`: only addresses invited with `amanfold-server invite` can sign up. |
+//! | `AMANFOLD_MAIL_PER_DAY` | `5000` | Emails the server may send per day, all kinds together. Set just under the mail provider's daily limit. |
+//! | `AMANFOLD_WAITLIST_MAIL_PER_DAY` | a third of the above, at most 1000 | Waitlist confirmation emails per day (part of the above). |
 //! | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once; more get `503 busy` straight away. |
 //! | `AMANFOLD_DB_READERS` | `4` | Read-only database connections beside the writer. |
 //! | `AMANFOLD_THREADS` | CPUs allowed | Worker threads for requests. |
@@ -41,6 +43,7 @@ use amanfold_server::{
     accounts::remove_account,
     app,
     invites::{self, SignupMode},
+    limits::{Limits, Rule},
     mail::{LogMailer, Mail, Mailer, SmtpMailer},
     normalize_email, store, wire,
 };
@@ -81,6 +84,22 @@ async fn shutdown_signal() {
     tracing::info!("shutting down: finishing requests in progress");
 }
 
+/// Daily email budget: everything together, and the waitlist's share.
+fn mail_per_day() -> u32 {
+    let d = Limits::default().mail_global.max as usize;
+    number("AMANFOLD_MAIL_PER_DAY", d).min(u32::MAX as usize) as u32
+}
+
+fn mail_limits() -> Limits {
+    let mut l = Limits::default();
+    let all = mail_per_day();
+    l.mail_global = Rule::new(all, 86_400);
+    let share = (all / 3).clamp(1, l.waitlist_global.max) as usize;
+    let waitlist = number("AMANFOLD_WAITLIST_MAIL_PER_DAY", share).min(all as usize) as u32;
+    l.waitlist_global = Rule::new(waitlist, 86_400);
+    l
+}
+
 fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
@@ -115,7 +134,7 @@ fn main() {
 fn usage() -> ! {
     eprintln!(
         "usage: amanfold-server keygen | serve | waitlist\n\
-         \x20      amanfold-server invite status | waitlist <count> [--dry-run] | add <email> [en|ar]\n\
+         \x20      amanfold-server invite status | waitlist <count> [--dry-run] [--force] | add <email> [en|ar]\n\
          \x20      amanfold-server account delete <email> --yes"
     );
     std::process::exit(2)
@@ -239,16 +258,31 @@ fn invite(args: &[String]) {
                 .ok()
                 .filter(|n| *n > 0)
                 .unwrap_or_else(|| fail("count must be a positive number"));
+            let dry = rest.contains(&"--dry-run");
+            let force = rest.contains(&"--force");
+            if rest.iter().any(|a| *a != "--dry-run" && *a != "--force") {
+                usage();
+            }
+            // Each invitation is one email now and one sign-up code later,
+            // from the same mailbox as everyone's codes.
+            let wave = (mail_per_day() / 2).max(1);
+            if n > wave && !force {
+                fail(format!(
+                    "{n} invitations would use up to {} emails (each invitee also gets a sign-up code), \
+                     more than half of AMANFOLD_MAIL_PER_DAY ({}). Invite at most {wave} a day, \
+                     or add --force",
+                    n * 2,
+                    mail_per_day()
+                ));
+            }
             let list = invites::next_from_waitlist(&db, n).unwrap_or_else(|e| fail(e));
-            if rest == ["--dry-run"] {
+            if dry {
                 for (email, lang) in &list {
                     println!("would invite {email} ({lang})");
                 }
                 println!("{} would be invited", list.len());
-            } else if rest.is_empty() {
-                send_invites(&db, list, "waitlist");
             } else {
-                usage();
+                send_invites(&db, list, "waitlist");
             }
         }
         ["add", email, rest @ ..] => {
@@ -357,6 +391,7 @@ fn serve() {
                     .unwrap_or_else(|| fail("AMANFOLD_SIGNUP: expected open or invite"))
             })
             .unwrap_or_default(),
+        limits: mail_limits(),
         ..Config::default()
     };
 

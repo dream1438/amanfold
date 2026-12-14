@@ -1181,6 +1181,31 @@ async fn invite_only_signup() {
 }
 
 #[tokio::test]
+async fn daily_mail_budget_stops_sending_before_the_provider_does() {
+    let mut cfg = Config::default();
+    cfg.limits.mail_global = amanfold_server::limits::Rule::new(2, 86_400);
+    let s = Srv::with(cfg);
+    for n in 0..2 {
+        let (st, _) = s
+            .post(
+                "/v1/signup/email",
+                None,
+                json!({ "email": format!("m{n}@example.com") }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+    }
+    // Past the budget: told to try later, and nothing more is mailed.
+    for path in ["/v1/signup/email", "/v1/recovery/email"] {
+        let (st, _) = s
+            .post(path, None, json!({ "email": "m9@example.com" }))
+            .await;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+    assert_eq!(s.mail.sent().len(), 2);
+}
+
+#[tokio::test]
 async fn self_hosted_mode_without_email_verification() {
     let s = Srv::with(Config {
         require_email_verification: false,

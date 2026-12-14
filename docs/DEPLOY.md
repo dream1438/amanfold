@@ -367,7 +367,7 @@ Amanfold to its own server before leaving beta.
 | Restore | `sh scripts/restore.sh` (list), `sh scripts/restore.sh latest` |
 | Pin an exact build | set `AMANFOLD_IMAGE=ghcr.io/dream1438/amanfold-server@sha256:<digest>` in `.env` (the digest is on the workflow run's summary page), then `docker compose up -d` |
 | Invitation counts | `docker compose exec server amanfold-server invite status` |
-| Invite the next 50 from the waitlist | `docker compose exec server amanfold-server invite waitlist 50` (add `--dry-run` first to see who) |
+| Invite the next 40 from the waitlist | `docker compose exec server amanfold-server invite waitlist 40` (add `--dry-run` first to see who). At most half of `AMANFOLD_MAIL_PER_DAY` a day: see below |
 | Invite one address (a friend, a store reviewer) | `docker compose exec server amanfold-server invite add someone@example.com` (add `ar` for an Arabic email) |
 | Delete an account for someone who cannot sign in | after they confirm from that address: `docker compose exec server amanfold-server account delete someone@example.com --yes` |
 | Check an image is genuine | on your computer: `gh attestation verify oci://ghcr.io/dream1438/amanfold-server:latest -R dream1438/amanfold`. It proves the image was built by this repository's workflow from `main`. |
@@ -376,6 +376,20 @@ Sign-up is invite-only while `AMANFOLD_SIGNUP=invite` (the default in
 `compose.yaml`). Grow the beta in waves: invite a batch, watch CPU and
 memory (`docker stats`) for a day or two, then invite the next. Set
 `AMANFOLD_SIGNUP=open` and run `docker compose up -d` to let anyone in.
+
+**Email budget.** Every email (invitations, sign-up and recovery codes,
+vault invitations, waitlist confirmations) goes out through one mailbox,
+and the provider blocks it for a day if it sends more than its daily limit
+(Hostinger's free Starter mailbox: 100 a day; paid Starter: 1,000).
+`AMANFOLD_MAIL_PER_DAY` (90 by default in `compose.yaml`) stops the server
+just before that: past it, requests that would send mail get "try again
+later" instead of a code that never arrives. An invitation wave counts
+twice (the invitation now, the invitee's sign-up code later), so
+`invite waitlist` refuses waves bigger than half the budget unless you add
+`--force`. Waves sent by the command are not counted in the running server's
+budget, so leave a day between a wave and the next. The count starts over
+when the server restarts. Raise `AMANFOLD_MAIL_PER_DAY` only after moving
+to a plan or provider with a higher limit.
 
 Ubuntu installs security updates every night and reboots at 04:00 server
 time when a kernel update needs it; the containers come back on their own.

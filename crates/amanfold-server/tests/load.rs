@@ -344,6 +344,7 @@ async fn sync_server_under_load() {
             verify_ip: open,
             invites_account: open,
             waitlist_global: open,
+            mail_global: open,
             api_ip: open,
             api_token: open,
             upload_mib_account: open,

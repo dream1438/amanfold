@@ -22,6 +22,10 @@ services:
       AMANFOLD_SITE_URL: ${AMANFOLD_SITE_URL:-https://amanfold.com}
       AMANFOLD_SIGNUP: ${AMANFOLD_SIGNUP:-invite}
       AMANFOLD_INVITE_URL: ${AMANFOLD_INVITE_URL:-}
+      # Emails per day, all kinds together; keep under the mail provider's
+      # daily limit (Hostinger free Starter mailbox: 100). See env.example.
+      AMANFOLD_MAIL_PER_DAY: ${AMANFOLD_MAIL_PER_DAY:-90}
+      AMANFOLD_WAITLIST_MAIL_PER_DAY: ${AMANFOLD_WAITLIST_MAIL_PER_DAY:-}
       RUST_LOG: ${RUST_LOG:-info}
       SQLITE_TMPDIR: /tmp
       # Admission control (docs/SERVER.md, "Traffic and capacity").
