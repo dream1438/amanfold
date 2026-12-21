@@ -17,10 +17,10 @@ pluginManagement {
     }
     plugins {
         id("com.android.application") version "8.11.1"
-        kotlin("android") version "2.2.21"
-        kotlin("jvm") version "2.2.21"
-        kotlin("plugin.serialization") version "2.2.21"
-        kotlin("plugin.compose") version "2.2.21"
+        kotlin("android") version "2.5.0"
+        kotlin("jvm") version "2.5.0"
+        kotlin("plugin.serialization") version "2.5.0"
+        kotlin("plugin.compose") version "2.5.0"
     }
 }
 
