@@ -1,0 +1,62 @@
+# Dependabot: weekly pull requests that bring dependencies up to date, so
+# security patches reach Amanfold even in weeks with no other changes.
+# Updates are grouped per ecosystem (one PR each) to keep the noise low; every
+# PR still runs the full CI, including `cargo audit`, before anyone merges it.
+# Security fixes for known advisories are opened as soon as they are published,
+# once "Dependabot alerts" and "Dependabot security updates" are turned on in
+# the repository's Settings > Code security.
+version: 2
+updates:
+  # Rust: security core, server, app bindings, wasm.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      rust:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Browser extension build tools (it has no runtime npm dependencies).
+  - package-ecosystem: npm
+    directory: /extension
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      extension:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Android app libraries.
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      android:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Server and backup container base images.
+  - package-ecosystem: docker
+    directories: [/deploy, /deploy/backup]
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+
+  # The CI actions themselves.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
