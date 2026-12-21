@@ -16,7 +16,7 @@ pluginManagement {
         gradlePluginPortal()
     }
     plugins {
-        id("com.android.application") version "8.11.1"
+        id("com.android.application") version "9.5.3"
         kotlin("android") version "2.2.21"
         kotlin("jvm") version "2.2.21"
         kotlin("plugin.serialization") version "2.2.21"
