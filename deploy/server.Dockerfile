@@ -1,6 +1,6 @@
 # Amanfold sync server image. Build from the repository root:
 #   docker build -f deploy/server.Dockerfile -t amanfold-server .
-FROM rust:1.91-slim-bookworm AS build
+FROM rust:1.99-slim-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN cargo build -p amanfold-server --release --locked \
