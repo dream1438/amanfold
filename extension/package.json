@@ -15,11 +15,11 @@
     "e2e:smoke": "node test/e2e/smoke-cdp.mjs"
   },
   "devDependencies": {
-    "@types/chrome": "0.1.43",
+    "@types/chrome": "0.3.10",
     "@types/node": "22.19.1",
-    "esbuild": "0.25.12",
-    "playwright": "1.63.0",
-    "selenium-webdriver": "4.52.0",
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "selenium-webdriver": "4.55.0",
     "typescript": "5.9.3"
   }
 }
