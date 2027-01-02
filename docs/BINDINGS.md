@@ -19,6 +19,8 @@ objects and pass bytes between those objects and the server.
 | `LocalVault` | A decrypted vault on this device. |
 | `LoginSession` | One sign-in on a device (OPAQUE login plus unlock). |
 | `Registration` | Registering the login with the server (sign-up, password change). |
+| `ImportFile` | A file read for import, kept inside the core. |
+| `Exporter` | Collects vaults for one export. |
 
 Everything else is plain data: byte strings for the server, strings for the
 person, and small records (`ItemView`, `FieldInput`, `CardInfo`, ...).
@@ -100,6 +102,14 @@ for the same rules elsewhere. The rules are in
 [`site.rs`](../crates/amanfold-core/src/site.rs); Android autofill and iOS
 AutoFill must use them too, never their own matching.
 
+**Import and export.** `importNeedsPassword(data)` says whether a file is an
+encrypted Amanfold backup. `ImportFile(data, password)` reads any supported
+file; show `file.summary()` (counts, and what will not come across), then
+`vault.importItems(file)` returns the records to save and upload. To export,
+check the master password with `unlockAccount` first, add each vault to an
+`Exporter` and call `finish(format, password)`. `vault.copyItem(from, id)`
+copies an item between vaults without revealing its hidden fields.
+
 **Tools.** `generatePassword(rules)`, `generatePassphrase(words, separator)`,
 `totpNow(secretOrUri)`, `cardInfo(number)` (Arabic-Indic and Persian digits
 accepted), `checkSecretKey(text)`, `checkRecoveryWords(words)`.
@@ -113,6 +123,9 @@ One error type, `AmanfoldError` (Kotlin `AmanfoldException`; in JavaScript an
 * `Rollback`: the server misbehaved. Do not use its response.
 * `BadSignature`: data did not come from who it claims (wrong granter, a
   manifest from someone who is not a writer).
+* `Import`: the file could not be read; the reason is a stable code
+  (`unknown_format`, `encrypted`, `too_large`, `not_text`, `damaged`,
+  `empty`, `needs_password`).
 * `WeakKdfParams`: the server asked for unsafe key-derivation settings.
 
 ## Building

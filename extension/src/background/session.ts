@@ -29,7 +29,11 @@ import {
   type StoredVault,
 } from "./store.ts";
 import type {
+  ExportDone,
+  ExportFormat,
   FieldInput,
+  ImportDone,
+  ImportPreview,
   ItemKind,
   ItemView,
   LoginMatch,
@@ -505,6 +509,91 @@ export async function trash(id: string, trashed: boolean) {
   await saveLocal(found.vaultId, id, saved.record);
   saved.free();
   sync();
+}
+
+// ---------------------------------------------------------------------------
+// Import and export
+// ---------------------------------------------------------------------------
+
+/**
+ * What a file holds. Nothing is added and nothing is kept: the page sends
+ * the file again to import it, so a locked vault leaves no copy behind.
+ */
+export async function importPreview(data: string, password?: string): Promise<ImportPreview> {
+  await need();
+  const core = await loadCore();
+  const bytes = fromB64(data);
+  if (!password && core.importNeedsPassword(bytes)) {
+    return { needsPassword: true, source: "Amanfold", logins: 0, cards: 0, notes: 0, others: 0, notices: [] };
+  }
+  const file = new core.ImportFile(bytes, password);
+  try {
+    return { needsPassword: false, ...(file.summary() as Omit<ImportPreview, "needsPassword">) };
+  } finally {
+    file.free();
+  }
+}
+
+/** Add a file's items to a vault, all saved in one write. */
+export async function importRun(data: string, password?: string, vaultId?: string): Promise<ImportDone> {
+  const o = await need();
+  const stored = (await getAccount())!;
+  const target = vaultId ?? stored.personalId;
+  writable(stored, target);
+  const vault = o.vaults.get(target) ?? fail("NotFound");
+  const sv = stored.vaults[target]!;
+  const before = sv.cache;
+  const core = await loadCore();
+  const file = new core.ImportFile(fromB64(data), password);
+  const r = vault.importItems(file);
+  file.free();
+  const done = { added: 0, duplicates: r.duplicates, failed: r.failed };
+  for (const saved of r.saved) {
+    sv.pending[saved.id] = toB64(saved.record);
+    saved.free();
+    done.added++;
+  }
+  r.free();
+  if (done.added === 0) return done;
+  try {
+    sv.cache = toB64(vault.exportCache());
+    await putAccount(stored);
+  } catch (e) {
+    // Not stored (a full disk, say): go back to the vault as it was, so
+    // what the person sees is what is really kept.
+    const old = o.account.openVault(fromB64(sv.grant), granterOf(o, sv), before ? fromB64(before) : undefined);
+    o.vaults.set(target, old);
+    vault.free();
+    throw e;
+  }
+  sync();
+  return done;
+}
+
+/**
+ * Write every item to a file. The master password is asked again, so a
+ * browser left unlocked cannot be emptied in one click.
+ */
+export async function exportVaults(
+  format: ExportFormat,
+  masterPassword: string,
+  backupPassword: string | undefined,
+  shared: boolean,
+): Promise<ExportDone> {
+  const o = await need();
+  const stored = (await getAccount())!;
+  const core = await loadCore();
+  core.unlockAccount(fromB64(stored.bundle), masterPassword, stored.secretKey).free();
+  const out = new core.Exporter();
+  for (const [id, v] of o.vaults) if (shared || id === stored.personalId) out.addVault(v);
+  try {
+    const f = out.finish(format, backupPassword);
+    const done = { data: toB64(f.data), items: f.items, leftOut: f.leftOut };
+    f.free();
+    return done;
+  } finally {
+    out.free();
+  }
 }
 
 // ---------------------------------------------------------------------------

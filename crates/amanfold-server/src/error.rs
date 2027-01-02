@@ -111,7 +111,8 @@ impl From<amanfold_core::Error> for ApiError {
                 Self::BadRequest(m)
             }
             E::InvalidPublicKey => Self::BadRequest("invalid public key"),
-            E::Merge(m) | E::Rollback(m) => Self::BadRequest(m),
+            // `Import` is for files on a device; the server never reads one.
+            E::Merge(m) | E::Rollback(m) | E::Import(m) => Self::BadRequest(m),
         }
     }
 }

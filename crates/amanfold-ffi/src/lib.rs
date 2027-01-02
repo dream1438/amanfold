@@ -38,6 +38,7 @@ use amanfold_core::{
     site,
     sync::{self, EncryptedRecord},
     totp::Totp,
+    transfer,
     vault::{self, Vault, VaultGrant},
 };
 use uuid::Uuid;
@@ -100,6 +101,14 @@ pub enum AmanfoldError {
         /// Details.
         reason: String,
     },
+    /// A file to import could not be read. `reason` is a stable code:
+    /// `unknown_format`, `encrypted`, `too_large`, `not_text`, `damaged`,
+    /// `empty` or `needs_password`.
+    #[error("cannot import: {reason}")]
+    Import {
+        /// Code.
+        reason: String,
+    },
     /// The app passed an invalid value.
     #[error("invalid argument: {reason}")]
     InvalidArgument {
@@ -129,6 +138,7 @@ impl From<CoreError> for AmanfoldError {
             CoreError::BadSignature => Self::BadSignature,
             CoreError::Merge(s) => Self::Merge { reason: r(s) },
             CoreError::Rollback(s) => Self::Rollback { reason: r(s) },
+            CoreError::Import(s) => Self::Import { reason: r(s) },
             CoreError::InvalidArgument(s) => Self::InvalidArgument { reason: r(s) },
         }
     }
@@ -1056,6 +1066,31 @@ impl LocalVault {
         Ok(SavedItem::of(&lock(&self.inner).save(it)?))
     }
 
+    /// Copy an item from another vault (to move it, trash the original
+    /// afterwards). Keeps which fields are hidden; history stays behind.
+    pub fn copy_item(&self, from: Arc<LocalVault>, id: String) -> Result<SavedItem> {
+        let id = parse_id(&id)?;
+        let at = lock(&self.clock).tick(now_ms());
+        // The source lock is released before this vault's is taken.
+        let copy = lock(&from.inner)
+            .get(&id)
+            .ok_or(AmanfoldError::NotFound)?
+            .duplicate(at);
+        Ok(SavedItem::of(&lock(&self.inner).save(copy)?))
+    }
+
+    /// Add the items of an import file, skipping those the vault already
+    /// has. Save and upload the returned records like any other edit.
+    pub fn import_items(&self, file: Arc<ImportFile>) -> ImportResult {
+        let mut clock = lock(&self.clock);
+        let r = transfer::import_into(&mut lock(&self.inner), &file.0, || clock.tick(now_ms()));
+        ImportResult {
+            saved: r.records.iter().map(SavedItem::of).collect(),
+            duplicates: r.duplicates as u32,
+            failed: r.failed as u32,
+        }
+    }
+
     /// Change fields: set `set`, then remove `remove`.
     pub fn update_item(
         &self,
@@ -1192,6 +1227,174 @@ impl LocalVault {
     /// [`Account::open_vault`]).
     pub fn export_cache(&self) -> Vec<u8> {
         lock(&self.inner).export_cache().as_bytes().to_vec()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Import and export
+// ---------------------------------------------------------------------------
+
+/// Something in an import file that is not brought over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ImportNotice {
+    /// The item's title.
+    pub title: String,
+    /// `passkey` or `attachment` (the item comes over without it), or
+    /// `too_large`, `trashed` or `empty` (the item is left out).
+    pub kind: String,
+}
+
+/// What an import file holds, to show before anything is added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ImportSummary {
+    /// App the file came from, or `CSV`.
+    pub source: String,
+    /// Logins.
+    pub logins: u32,
+    /// Payment cards.
+    pub cards: u32,
+    /// Notes.
+    pub notes: u32,
+    /// Identities and anything else.
+    pub others: u32,
+    /// What is left behind.
+    pub notices: Vec<ImportNotice>,
+}
+
+/// What [`LocalVault::import_items`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ImportResult {
+    /// Records to upload, one per item added.
+    pub saved: Vec<SavedItem>,
+    /// Items the vault already had.
+    pub duplicates: u32,
+    /// Items that could not be saved.
+    pub failed: u32,
+}
+
+/// A file read for import, held inside the core.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+pub struct ImportFile(transfer::ImportFile);
+
+/// Whether a file is an encrypted Amanfold backup, which needs its password.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn import_needs_password(data: Vec<u8>) -> bool {
+    transfer::needs_password(&zeroize::Zeroizing::new(data))
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl ImportFile {
+    /// Read a file exported from a password manager, a browser or Amanfold.
+    /// Fails with `Import`, or `Decrypt` for a wrong backup password (which
+    /// runs Argon2id: call it off the main thread).
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn new(data: Vec<u8>, password: Option<String>) -> Result<Arc<Self>> {
+        let data = zeroize::Zeroizing::new(data);
+        let password = password.map(zeroize::Zeroizing::new);
+        Ok(Arc::new(Self(transfer::read(
+            &data,
+            password.as_ref().map(|p| p.as_str()),
+        )?)))
+    }
+
+    /// What is in it.
+    pub fn summary(&self) -> ImportSummary {
+        let count = |k: &[item::ItemKind]| {
+            self.0
+                .items
+                .iter()
+                .filter(|d| k.contains(&d.kind()))
+                .count() as u32
+        };
+        ImportSummary {
+            source: self.0.source.to_string(),
+            logins: count(&[item::ItemKind::Login]),
+            cards: count(&[item::ItemKind::Card]),
+            notes: count(&[item::ItemKind::SecureNote]),
+            others: count(&[item::ItemKind::Identity, item::ItemKind::Passkey]),
+            notices: self
+                .0
+                .notices
+                .iter()
+                .map(|n| ImportNotice {
+                    title: n.title.expose().to_string(),
+                    kind: n.kind.as_str().to_string(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// File format of an export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ExportFormat {
+    /// Everything, encrypted with a password; Amanfold reads it back.
+    Backup,
+    /// Readable JSON other password managers import (Bitwarden's layout).
+    Json,
+    /// Readable CSV browsers import: logins only.
+    Csv,
+}
+
+/// A finished export. Unless it is a `Backup`, `data` is readable by
+/// anyone: write it only where the person chose, and never upload it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ExportFile {
+    /// File contents.
+    pub data: Vec<u8>,
+    /// Items in it.
+    pub items: u32,
+    /// Items the format cannot hold.
+    pub left_out: u32,
+}
+
+/// Collects vaults for one export. Ask for the master password before
+/// using it, so an unlocked device left alone cannot be emptied.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Object))]
+#[derive(Default)]
+pub struct Exporter(Mutex<Vec<Item>>);
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl Exporter {
+    /// An empty export.
+    #[cfg_attr(feature = "uniffi", uniffi::constructor)]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Include a vault's items (not its trash).
+    pub fn add_vault(&self, vault: Arc<LocalVault>) {
+        let v = lock(&vault.inner);
+        lock(&self.0).extend(v.all_items().cloned());
+    }
+
+    /// Write the file. `password` (at least 10 characters) is for
+    /// `ExportFormat::Backup`, which runs Argon2id.
+    pub fn finish(&self, format: ExportFormat, password: Option<String>) -> Result<ExportFile> {
+        let items = std::mem::take(&mut *lock(&self.0));
+        let password = password.map(zeroize::Zeroizing::new);
+        let f = transfer::export(
+            &items,
+            match format {
+                ExportFormat::Backup => transfer::ExportFormat::Backup,
+                ExportFormat::Json => transfer::ExportFormat::Json,
+                ExportFormat::Csv => transfer::ExportFormat::Csv,
+            },
+            password.as_ref().map(|p| p.as_str()),
+        )?;
+        Ok(ExportFile {
+            data: f.data.to_vec(),
+            items: f.items as u32,
+            left_out: f.left_out as u32,
+        })
     }
 }
 

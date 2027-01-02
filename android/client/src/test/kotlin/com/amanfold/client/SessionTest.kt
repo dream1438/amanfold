@@ -1,8 +1,10 @@
 package com.amanfold.client
 
+import com.amanfold.core.ExportFormat
 import com.amanfold.core.FieldInput
 import com.amanfold.core.ItemKind
 import com.amanfold.core.androidAppUrl
+import com.amanfold.core.importNeedsPassword
 import java.io.File
 import java.net.ServerSocket
 import java.nio.file.Files
@@ -212,5 +214,47 @@ class SessionTest {
             assertFailsWith<BadServerException>(bad) { checkServerUrl(bad, false) }
         }
         assertFailsWith<BadServerException> { checkServerUrl("http://evil.example", true) }
+    }
+
+    @Test
+    fun importAndExport() = runBlocking {
+        val a = client()
+        val kit = a.signup(url, "noor@example.com", pw, null)
+        val csv = "name,url,username,password\nForum,https://forum.example/,noor,pw-9\nShop,https://shop.example/,noor,pw-10\n"
+        val bad = assertFailsWith<Exception> { a.openImport("hello".toByteArray()) }
+        assertEquals(Problem.ImportUnknown, problemOf(bad))
+        val file = a.openImport(csv.toByteArray())
+        assertEquals(2u, file.summary().logins)
+        assertEquals(ImportDone(2, 0, 0), a.importFile(file))
+        assertEquals(ImportDone(0, 2, 0), a.importFile(file))
+        assertNull(a.syncStatus.value.problem)
+
+        // The imported items reach the server, and another phone.
+        val b = client()
+        b.signin(url, "noor@example.com", pw, kit.secretKey)
+        assertEquals(2, b.items().size)
+
+        // Exporting needs the master password, and a backup its own one.
+        val refused = assertFailsWith<Exception> { a.export(ExportFormat.CSV, "wrong password!", null, false) }
+        assertEquals(Problem.WrongPassword, problemOf(refused))
+        val plain = a.export(ExportFormat.CSV, pw, null, false)
+        assertTrue(plain.data.decodeToString().contains("pw-9"))
+        val backup = a.export(ExportFormat.BACKUP, pw, "backup password 1", false)
+        assertEquals(2u, backup.items)
+        assertTrue(importNeedsPassword(backup.data))
+        for (wrong in listOf(null, "another password")) {
+            val e = assertFailsWith<Exception> { a.openImport(backup.data, wrong) }
+            assertEquals(Problem.BackupPassword, problemOf(e))
+        }
+        val family = a.createVault("Home", VaultKind.Family)
+        assertEquals(2, a.importFile(a.openImport(backup.data, "backup password 1"), family).added)
+        assertEquals(4, a.items().size)
+        // Shared vaults are in an export only when asked for.
+        assertEquals(2u, a.export(ExportFormat.CSV, pw, null, false).items)
+        assertEquals(4u, a.export(ExportFormat.CSV, pw, null, true).items)
+
+        a.lock()
+        assertFailsWith<LockedException> { a.importFile(file) }
+        Unit
     }
 }

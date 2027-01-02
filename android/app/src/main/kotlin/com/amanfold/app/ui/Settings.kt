@@ -68,7 +68,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onImport: () -> Unit, onExport: () -> Unit) {
     val activity = LocalActivity.current as FragmentActivity
     val app = activity.amanfold
     val scope = rememberCoroutineScope()
@@ -162,6 +162,11 @@ fun SettingsScreen(onBack: () -> Unit) {
             TextButton(onClick = { confirmDelete = true }) {
                 Text(stringResource(R.string.delete_account), color = MaterialTheme.colorScheme.error)
             }
+        }
+
+        Section(stringResource(R.string.import_export)) {
+            OutlinedButton(onClick = onImport) { Text(stringResource(R.string.import_title)) }
+            OutlinedButton(onClick = onExport) { Text(stringResource(R.string.export_title)) }
         }
 
         Section(stringResource(R.string.help_privacy)) {

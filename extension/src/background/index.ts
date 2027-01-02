@@ -307,6 +307,12 @@ async function handle(req: Req): Promise<unknown> {
       await badge(req.tabId);
       return;
     }
+    case "importPreview":
+      return s.importPreview(req.data, req.password);
+    case "importRun":
+      return s.importRun(req.data, req.password, req.vaultId);
+    case "export":
+      return s.exportVaults(req.format, req.masterPassword, req.backupPassword, req.shared);
     case "copied":
       await chrome.alarms.create(CLEAR_CLIPBOARD, { delayInMinutes: 0.5 });
       return null;

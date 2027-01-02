@@ -486,6 +486,90 @@ try {
   await pc.close();
   await p.close();
 
+  // --- Import from another password manager ------------------------------------
+  p = await a.ctx.newPage();
+  await p.goto(`chrome-extension://${a.id}/popup.html#import`);
+  const upload = (name, text) => p.setInputFiles("#f-file", { name, mimeType: "text/plain", buffer: Buffer.from(text) });
+  await p.waitForSelector("#f-file");
+  await upload("holiday.txt", "not an export");
+  await click(p, "Check the file");
+  await p.waitForSelector(".error:not(:empty)");
+  assert.match(await p.textContent(".error"), /doesn't look like an export/);
+  const csv =
+    "name,url,username,password,note\n" +
+    'Imported shop,https://imported.example/login,sara,"a,""b"" <b>&</b>",\n' +
+    "Imported forum,https://forum.example/,sara,Forum-Pass-9,\n";
+  await upload("Chrome Passwords.csv", csv);
+  await click(p, "Check the file");
+  await p.waitForSelector("[data-testid=import-found]");
+  assert.match(await p.textContent("[data-testid=import-found]"), /Logins2/);
+  assert.equal(await p.locator("#f-vault option:checked").textContent(), "Personal", "never a shared vault by default");
+  await snap(p, "5-import-preview");
+  await click(p, "Import");
+  await p.waitForSelector("[data-testid=import-done]");
+  assert.equal(await p.textContent("[data-testid=import-done]"), "Added2");
+  await p.waitForSelector("text=Now delete the exported file");
+  await click(p, "Import another file");
+  await p.waitForSelector("#f-file");
+  await upload("again.csv", csv);
+  await click(p, "Check the file");
+  await click(p, "Import");
+  await p.waitForSelector("[data-testid=import-done]");
+  assert.equal(await p.textContent("[data-testid=import-done]"), "Already here, skipped2");
+  log("CSV import: wrong file explained, two logins added, a second import changes nothing");
+
+  // --- Encrypted backup, and what it takes to read it back ----------------------
+  await p.goto("about:blank");
+  await p.goto(`chrome-extension://${a.id}/popup.html#export`);
+  await p.waitForSelector("#f-masterPassword");
+  await p.fill("#f-backupPassword", "backup password 1");
+  await p.fill("#f-backupRepeat", "backup password 1");
+  await p.fill("#f-masterPassword", "not my password");
+  await click(p, "Export");
+  await p.waitForSelector(".error:not(:empty)", { timeout: 30000 });
+  assert.match(await p.textContent(".error"), /Wrong password/);
+  await p.fill("#f-masterPassword", "correct horse battery staple");
+  await snap(p, "6-export");
+  const saved = async () => {
+    const [dl] = await Promise.all([p.waitForEvent("download", { timeout: 30000 }), click(p, "Export")]);
+    await p.waitForSelector("[data-testid=export-done]");
+    return { name: dl.suggestedFilename(), data: readFileSync(await dl.path()) };
+  };
+  const backup = await saved();
+  assert.match(backup.name, /^amanfold-\d{4}-\d\d-\d\d\.amanfold$/);
+  assert.ok(!backup.data.includes("Forum-Pass-9") && !backup.data.includes("forum.example"), "backup is encrypted");
+  await p.goto("about:blank");
+  await p.goto(`chrome-extension://${a.id}/popup.html#export`);
+  await p.waitForSelector("#f-format");
+  await p.selectOption("#f-format", "Csv");
+  await p.waitForSelector("text=Anyone who opens this file");
+  await p.check("input[name=understand]");
+  await p.fill("#f-masterPassword", "correct horse battery staple");
+  const plain = await saved();
+  assert.ok(plain.data.includes("Forum-Pass-9") && !plain.data.includes("Wi-Fi router"), `personal logins only, got ${plain.name}:\n${plain.data}`);
+  await p.waitForSelector("text=Left out");
+  log("export: master password asked again, backup unreadable, CSV has the personal logins only");
+
+  // The backup opens in another browser with its own password.
+  const q = await b.ctx.newPage();
+  await q.goto(`chrome-extension://${b.id}/popup.html#import`);
+  await q.waitForSelector("#f-file");
+  await q.setInputFiles("#f-file", { name: backup.name, mimeType: "application/octet-stream", buffer: backup.data });
+  await click(q, "Check the file");
+  await q.fill("#f-backupPassword", "wrong password 1");
+  await click(q, "Check the file");
+  await q.waitForSelector(".error:not(:empty)", { timeout: 30000 });
+  assert.match(await q.textContent(".error"), /Wrong password for this backup/);
+  await q.fill("#f-backupPassword", "backup password 1");
+  await click(q, "Check the file");
+  await q.waitForSelector("[data-testid=import-found]", { timeout: 30000 });
+  await click(q, "Import");
+  await q.waitForSelector("[data-testid=import-done]", { timeout: 30000 });
+  assert.match(await q.textContent("[data-testid=import-done]"), /Already here, skipped/);
+  log("the backup restores in another browser, asking for its password");
+  await q.close();
+  await p.close();
+
   console.log("e2e: all passed");
 } catch (e) {
   failed = true;

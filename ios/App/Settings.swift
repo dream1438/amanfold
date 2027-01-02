@@ -70,6 +70,10 @@ struct SettingsView: View {
                 Section {
                     NavigationLink(L("generator")) { GeneratorView(onUse: nil) }
                 }
+                Section(L("import_export")) {
+                    NavigationLink(L("import_title")) { ImportView() }
+                    NavigationLink(L("export_title")) { ExportView() }
+                }
                 Section(L("help_privacy")) {
                     Link(L("support"), destination: siteURL("support/"))
                     Link(L("privacy_notice"), destination: siteURL("privacy/"))

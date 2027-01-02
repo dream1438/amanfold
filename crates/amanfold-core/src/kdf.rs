@@ -201,21 +201,16 @@ pub struct AccountSecrets {
     pub auth_key: SecretBytes<32>,
 }
 
-/// Run Argon2id once and derive the unlock key and the login key.
-///
-/// `account_id` is mixed in so two accounts with the same password, Secret Key
-/// and salt (which should never happen) still get different keys.
-pub fn derive_account_secrets(
+/// Argon2id over the normalised password.
+fn stretch(
     password: &str,
-    secret_key: &SecretKey,
     salt: &[u8; SALT_LEN],
     params: &KdfParams,
-    account_id: &[u8],
-) -> Result<AccountSecrets> {
+) -> Result<Zeroizing<[u8; 32]>> {
     params.validate()?;
     let pw = normalize_password(password);
     if pw.is_empty() {
-        return Err(Error::InvalidArgument("empty master password"));
+        return Err(Error::InvalidArgument("empty password"));
     }
     let argon = Argon2::new(
         Algorithm::Argon2id,
@@ -227,6 +222,36 @@ pub fn derive_account_secrets(
     argon
         .hash_password_into(pw.as_bytes(), salt, &mut stretched[..])
         .map_err(|_| Error::WeakKdfParams("rejected by argon2"))?;
+    Ok(stretched)
+}
+
+/// Key of an encrypted backup file, from the password chosen for that file.
+/// There is no Secret Key in it, so the password must be strong by itself.
+pub fn derive_backup_key(
+    password: &str,
+    salt: &[u8; SALT_LEN],
+    params: &KdfParams,
+) -> Result<SymmetricKey> {
+    let stretched = stretch(password, salt, params)?;
+    let mut out = [0u8; 32];
+    Hkdf::<Sha256>::new(None, &stretched[..])
+        .expand(b"amanfold/v1/backup-file-key", &mut out)
+        .expect("32 bytes is a valid HKDF length");
+    Ok(SymmetricKey::from_array(out))
+}
+
+/// Run Argon2id once and derive the unlock key and the login key.
+///
+/// `account_id` is mixed in so two accounts with the same password, Secret Key
+/// and salt (which should never happen) still get different keys.
+pub fn derive_account_secrets(
+    password: &str,
+    secret_key: &SecretKey,
+    salt: &[u8; SALT_LEN],
+    params: &KdfParams,
+    account_id: &[u8],
+) -> Result<AccountSecrets> {
+    let stretched = stretch(password, salt, params)?;
 
     let hk = Hkdf::<Sha256>::new(Some(secret_key.expose()), &stretched[..]);
     let expand = |label: &[u8]| {

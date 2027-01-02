@@ -66,6 +66,45 @@ final class SessionTests: XCTestCase {
         s.item(id)?.fields.first { $0.name == name }?.value
     }
 
+    func testImportAndExport() async throws {
+        let a = client()
+        _ = try await a.signup(server: url, email: "noor@example.com", password: pw, code: nil)
+        do {
+            _ = try await a.openImport(Data("hello".utf8))
+            XCTFail("read a file that is no export")
+        } catch {
+            XCTAssertEqual(problem(of: error), .importUnknown)
+        }
+        let csv = "name,url,username,password\nForum,https://forum.example/,noor,pw-9\nShop,https://shop.example/,noor,pw-10\n"
+        let file = try await a.openImport(Data(csv.utf8))
+        XCTAssertEqual(file.summary().logins, 2)
+        var done = try await a.importFile(file)
+        XCTAssertEqual(done, ImportDone(added: 2, duplicates: 0, failed: 0))
+        done = try await a.importFile(file)
+        XCTAssertEqual(done, ImportDone(added: 0, duplicates: 2, failed: 0))
+        XCTAssertNil(a.syncProblem)
+
+        do {
+            _ = try await a.export(.csv, masterPassword: "wrong password!", backupPassword: nil, shared: false)
+            XCTFail("exported without the master password")
+        } catch {
+            XCTAssertEqual(problem(of: error), .wrongPassword)
+        }
+        let plain = try await a.export(.csv, masterPassword: pw, backupPassword: nil, shared: false)
+        XCTAssertTrue(String(decoding: plain.data, as: UTF8.self).contains("pw-9"))
+        let backup = try await a.export(.backup, masterPassword: pw, backupPassword: "backup password 1", shared: false)
+        XCTAssertEqual(backup.items, 2)
+        XCTAssertTrue(importNeedsPassword(data: backup.data))
+        do {
+            _ = try await a.openImport(backup.data, password: "another password")
+            XCTFail("opened a backup with a wrong password")
+        } catch {
+            XCTAssertEqual(problem(of: error), .backupPassword)
+        }
+        let back = try await a.openImport(backup.data, password: "backup password 1")
+        XCTAssertEqual(back.summary().logins, 2)
+    }
+
     func testFullFlow() async throws {
         let a = client()
         XCTAssertEqual(a.state, .noAccount)

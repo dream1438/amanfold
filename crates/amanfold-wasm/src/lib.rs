@@ -32,6 +32,7 @@ fn kind(e: &AmanfoldError) -> &'static str {
         AmanfoldError::BadSignature => "BadSignature",
         AmanfoldError::Merge { .. } => "Merge",
         AmanfoldError::Rollback { .. } => "Rollback",
+        AmanfoldError::Import { .. } => "Import",
         AmanfoldError::InvalidArgument { .. } => "InvalidArgument",
         AmanfoldError::NotFound => "NotFound",
         AmanfoldError::WrongStep { .. } => "WrongStep",
@@ -500,6 +501,11 @@ impl LocalVault {
             .map(SavedItem)
             .map_err(err)
     }
+    /// Add an import file's items, skipping ones the vault already has.
+    #[wasm_bindgen(js_name = importItems)]
+    pub fn import_items(&self, file: &ImportFile) -> ImportResult {
+        ImportResult(self.0.import_items(file.0.clone()))
+    }
     /// Set and remove fields.
     #[wasm_bindgen(js_name = updateItem)]
     pub fn update_item(
@@ -577,6 +583,106 @@ impl LocalVault {
     #[wasm_bindgen(js_name = exportCache)]
     pub fn export_cache(&self) -> Vec<u8> {
         self.0.export_cache()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Import and export
+// ---------------------------------------------------------------------------
+
+/// Whether a file is an encrypted Amanfold backup, which needs its password.
+#[wasm_bindgen(js_name = importNeedsPassword)]
+pub fn import_needs_password(data: Vec<u8>) -> bool {
+    ffi::import_needs_password(data)
+}
+
+/// A file read for import. Errors are named `Import`, with the code in the
+/// message, or `Decrypt` for a wrong backup password.
+#[wasm_bindgen]
+pub struct ImportFile(Arc<ffi::ImportFile>);
+
+#[wasm_bindgen]
+impl ImportFile {
+    /// Read a file.
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: Vec<u8>, password: Option<String>) -> JsResult<ImportFile> {
+        ffi::ImportFile::new(data, password)
+            .map(ImportFile)
+            .map_err(err)
+    }
+    /// `{source, logins, cards, notes, others, notices: [{title, kind}]}`.
+    pub fn summary(&self) -> JsResult<JsValue> {
+        to_js(&self.0.summary())
+    }
+}
+
+/// Result of [`LocalVault::import_items`].
+#[wasm_bindgen]
+pub struct ImportResult(ffi::ImportResult);
+
+#[wasm_bindgen]
+impl ImportResult {
+    /// Records to upload, one per item added.
+    #[wasm_bindgen(getter)]
+    pub fn saved(&self) -> Array {
+        saved_list(self.0.saved.clone())
+    }
+    /// Items the vault already had.
+    #[wasm_bindgen(getter)]
+    pub fn duplicates(&self) -> u32 {
+        self.0.duplicates
+    }
+    /// Items that could not be saved.
+    #[wasm_bindgen(getter)]
+    pub fn failed(&self) -> u32 {
+        self.0.failed
+    }
+}
+
+/// Collects vaults for one export.
+#[wasm_bindgen]
+pub struct Exporter(Arc<ffi::Exporter>);
+
+#[wasm_bindgen]
+impl Exporter {
+    /// An empty export.
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Exporter {
+        Exporter(ffi::Exporter::new())
+    }
+    /// Include a vault's items (not its trash).
+    #[wasm_bindgen(js_name = addVault)]
+    pub fn add_vault(&self, vault: &LocalVault) {
+        self.0.add_vault(vault.0.clone());
+    }
+    /// Write the file; `format` is `"Backup"`, `"Json"` or `"Csv"`.
+    pub fn finish(&self, format: String, password: Option<String>) -> JsResult<ExportFile> {
+        let format = from_js(JsValue::from_str(&format), "export format")?;
+        self.0.finish(format, password).map(ExportFile).map_err(err)
+    }
+}
+
+/// Result of [`Exporter::finish`].
+#[wasm_bindgen]
+pub struct ExportFile(ffi::ExportFile);
+
+#[wasm_bindgen]
+impl ExportFile {
+    /// File contents.
+    #[wasm_bindgen(getter)]
+    pub fn data(&self) -> Vec<u8> {
+        self.0.data.clone()
+    }
+    /// Items in it.
+    #[wasm_bindgen(getter)]
+    pub fn items(&self) -> u32 {
+        self.0.items
+    }
+    /// Items the format cannot hold.
+    #[wasm_bindgen(getter, js_name = leftOut)]
+    pub fn left_out(&self) -> u32 {
+        self.0.left_out
     }
 }
 

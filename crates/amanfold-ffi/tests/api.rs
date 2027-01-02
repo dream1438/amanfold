@@ -236,3 +236,47 @@ fn grant_names_its_granter() {
     );
     assert!(grant_granter(vec![1, 2, 3]).is_err());
 }
+
+#[test]
+fn import_export_and_copy() {
+    let account = create_account("owner password one".into()).unwrap().account;
+    let v = account.create_vault().unwrap().vault;
+    let bad = |d: &[u8]| match ImportFile::new(d.to_vec(), None) {
+        Err(AmanfoldError::Import { reason }) => reason,
+        _ => panic!("accepted"),
+    };
+    assert_eq!(bad(b"hello"), "unknown_format");
+    let csv = b"name,url,username,password\nForum,https://forum.example/,sara,pw-9\n";
+    let file = ImportFile::new(csv.to_vec(), None).unwrap();
+    assert_eq!((file.summary().logins, file.summary().cards), (1, 0));
+    let r = v.import_items(file.clone());
+    assert_eq!((r.saved.len(), r.duplicates, r.failed), (1, 0, 0));
+    assert_eq!(v.import_items(file).duplicates, 1);
+
+    let e = Exporter::new();
+    e.add_vault(v.clone());
+    let out = e
+        .finish(ExportFormat::Backup, Some("backup password 1".into()))
+        .unwrap();
+    assert_eq!((out.items, out.left_out), (1, 0));
+    assert!(import_needs_password(out.data.clone()));
+    assert!(!import_needs_password(csv.to_vec()));
+    assert!(matches!(
+        ImportFile::new(out.data.clone(), Some("another password".into())),
+        Err(AmanfoldError::Decrypt)
+    ));
+    let other = account.create_vault().unwrap().vault;
+    let back = ImportFile::new(out.data, Some("backup password 1".into())).unwrap();
+    assert_eq!(other.import_items(back).saved.len(), 1);
+
+    // A copy is a new item with the same fields, in the other vault only.
+    let copy = other.copy_item(v.clone(), r.saved[0].id.clone()).unwrap();
+    assert_ne!(copy.id, r.saved[0].id);
+    assert!(v.item(copy.id.clone()).unwrap().is_none());
+    assert_eq!(
+        other.item(copy.id).unwrap().unwrap().fields,
+        v.item(r.saved[0].id.clone()).unwrap().unwrap().fields
+    );
+    // Within one vault too, without waiting on itself.
+    v.copy_item(v.clone(), r.saved[0].id.clone()).unwrap();
+}

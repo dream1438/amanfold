@@ -347,6 +347,51 @@ Open (mobile):
 | A7 | **Server key pinned on first use**, as in E6. | Medium | Ship the production key pinned. |
 | A8 | **Sharing in the apps.** Both apps now open family and team vaults with the extension's rules: a vault key is accepted only from this account or someone whose safety number was compared on this device, changes only from verified writers, readers cannot edit, and removing a member rotates the key for the verified rest. As in the extension, a removed member keeps whatever they could already read, and anything synced before rotation finishes. | Medium | Re-keying redesign (owed, see sharing decision). Tell people to change important passwords after removing someone; the apps say so. |
 
+## Import and export
+
+Code: `crates/amanfold-core/src/transfer`, the same for every app. Files are
+read on the device and never uploaded.
+
+**Import.** An import file is untrusted input, often made by someone else's
+software.
+
+* At most 40 MB per file and 20,000 items. Archives (`.1pux`, Dashlane and
+  Proton zips) have their own limits on unpacked size, and an entry that lies
+  about its size is refused, so a small file cannot fill the memory.
+* Nothing is run, fetched or followed. Names of fields come from a fixed
+  list; anything else becomes a labelled custom field, so a file cannot plant
+  the hidden item that names a shared vault.
+* Fields the other app marked as hidden stay hidden.
+* Importing stops before the vault reaches the server's 40 MiB limit, past
+  which no later edit could be synced. What did not fit is counted and shown.
+* The same file twice adds nothing. An item with the same site and username
+  but a different password is added beside the old one, never over it.
+* Items go to the personal vault unless the person picks a shared one.
+* What does not come across (passkeys, attachments, trashed items, password
+  history) is listed by name before anything is added, except history.
+
+**Export.** The master password is asked again, so an unlocked device left
+alone cannot be emptied. Shared vaults are included only when asked for.
+
+* *Encrypted backup:* XChaCha20-Poly1305 under a key from Argon2id (64 MiB, 3
+  passes) over a password of at least 10 characters. The header is
+  authenticated. It does not involve the Secret Key, so that it opens even
+  after losing the account; its strength is that of the backup password.
+  The limits on Argon2id settings apply when reading one, so a crafted file
+  cannot ask for unbounded memory.
+* *JSON and CSV* are readable by anyone, as the importing app needs. The apps
+  say so before and after. CSV is written exactly: cells starting with
+  `=`, `+`, `-` or `@` are not prefixed as in S18, because that would change
+  passwords. Opening an export in a spreadsheet is the person's own data, but
+  a login saved from a hostile site could hold a formula.
+
+| # | Issue | Severity | Plan |
+| --- | --- | --- | --- |
+| I1 | **Formats were written from documentation and knowledge of each app**, with made-up sample files, not from real exports of every app. An unknown column becomes a custom field rather than being lost. | Medium | Try real exports of each app before announcing support; add each as a fixture. |
+| I2 | **The exported file of the old app stays on the disk** until the person deletes it. The apps say so after an import but cannot delete it. | Medium | |
+| I3 | **Copies in memory.** File contents and passwords pass through JavaScript, Kotlin or Swift, which cannot wipe them (O4). | Low | |
+| I4 | **Android stays unlocked up to two minutes while the system's file picker is open**, even with "lock immediately", or importing would be impossible. Only for a picker the app opened. | Low | |
+
 ## What the server stores
 
 * `AccountBundle`: account id, KDF parameters, salt, public keys, two wrapped
@@ -432,6 +477,8 @@ checks are a second line of defence; clients never rely on them.
 | Guessing an emailed code | 5 tries, then the code is void | server `signup_needs_the_emailed_code_and_hides_existing_accounts` |
 | Member drops items, uploads records that do not match, or writes as a reader | Server checks against the signed manifest and roles; clients check again | server `server_rejects_inconsistent_or_unauthorised_uploads`, `family_sharing_roles_removal_and_rotation` |
 | Removed member keeps access | Access ends at the server at once; rotation must re-grant only remaining members | server `family_sharing_roles_removal_and_rotation` |
+| Import file made to crash, fill the memory or plant control items | Size, count and unpacking limits; fixed field names; random damage in property tests | `transfer` tests `damaged_or_lying_archives_are_refused`, `files_cannot_carry_control_items` |
+| Backup file edited or its password guessed | Authenticated encryption; Argon2id; password asked twice | `transfer::encrypted_backup_round_trip` |
 | Accidental change to derivation | Known-answer test, cross-checked against an independent Python implementation (argon2-cffi + cryptography) | `kdf::derivation_known_answer` |
 
 ## Whole-codebase security review (2026-11-28)
