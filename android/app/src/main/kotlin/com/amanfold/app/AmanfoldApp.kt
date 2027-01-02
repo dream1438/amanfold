@@ -30,6 +30,16 @@ class AmanfoldApp : Application() {
     private val main = Handler(Looper.getMainLooper())
     private var backgroundSince: Long? = null
     private val lockNow = Runnable { lock() }
+    private var pickerAt = 0L
+
+    /**
+     * Call just before opening the system's file picker, which puts this app
+     * in the background: the vault then stays open for at least two minutes,
+     * or "lock immediately" would end every import and export.
+     */
+    fun openingFilePicker() {
+        pickerAt = System.currentTimeMillis()
+    }
 
     /** Lock, and clear the clipboard if it still holds a copied secret. */
     private fun lock() {
@@ -58,20 +68,28 @@ class AmanfoldApp : Application() {
 
     /** Locks when the app has been in the background longer than the setting. */
     private inner class AutoLock : DefaultLifecycleObserver {
+        private var allowedMs = 0L
+
         override fun onStart(owner: LifecycleOwner) {
             main.removeCallbacks(lockNow)
             val since = backgroundSince ?: return
             backgroundSince = null
-            val minutes = prefs.autoLockMinutes
-            if (System.currentTimeMillis() - since >= minutes * 60_000L) lock()
+            if (System.currentTimeMillis() - since >= allowedMs) lock()
         }
 
         override fun onStop(owner: LifecycleOwner) {
-            backgroundSince = System.currentTimeMillis()
-            val minutes = prefs.autoLockMinutes
-            if (minutes == 0) lock() else main.postDelayed(lockNow, minutes * 60_000L)
+            val now = System.currentTimeMillis()
+            backgroundSince = now
+            allowedMs = prefs.autoLockMinutes * 60_000L
+            // Only when this stop is the picker opening, not a later one.
+            if (now - pickerAt in 0..PICKER_OPENS_MS) allowedMs = maxOf(allowedMs, PICKER_GRACE_MS)
+            pickerAt = 0
+            if (allowedMs == 0L) lock() else main.postDelayed(lockNow, allowedMs)
         }
     }
 }
+
+private const val PICKER_OPENS_MS = 5_000L
+private const val PICKER_GRACE_MS = 120_000L
 
 val android.content.Context.amanfold: AmanfoldApp get() = applicationContext as AmanfoldApp

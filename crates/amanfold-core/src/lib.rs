@@ -46,6 +46,7 @@ pub mod secret;
 pub mod site;
 pub mod sync;
 pub mod totp;
+pub mod transfer;
 pub mod vault;
 
 pub use error::{Error, Result};

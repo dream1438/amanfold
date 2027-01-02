@@ -116,4 +116,28 @@ const q = acct.enableQuickUnlock();
 assert.equal(a.quickUnlock(bundle, q.deviceKey, q.wrappedKeys).accountId(), acct.accountId());
 throwsKind("Decrypt", () => a.quickUnlock(bundle, new Uint8Array(32), q.wrappedKeys));
 
+// Import and export.
+const text = (s) => new TextEncoder().encode(s);
+throwsKind("Import", () => new a.ImportFile(text("not an export"), undefined));
+const csv = new a.ImportFile(text("name,url,username,password\nForum,https://forum.example/,sara,pw-9\n"), undefined);
+assert.equal(csv.summary().logins, 1);
+assert.deepEqual(csv.summary().notices, []);
+const first = v1.importItems(csv);
+assert.deepEqual([first.saved.length, first.duplicates, first.failed], [1, 0, 0]);
+assert.equal(v1.importItems(csv).duplicates, 1);
+const exporter = (...vaults) => {
+  const e = new a.Exporter();
+  for (const v of vaults) e.addVault(v);
+  return e;
+};
+throwsKind("InvalidArgument", () => exporter(v1).finish("Backup", "short"));
+throwsKind("InvalidArgument", () => exporter(v1).finish("Zip", undefined));
+const backup = exporter(v1).finish("Backup", "backup password 1");
+assert.ok(a.importNeedsPassword(backup.data));
+assert.ok(!Buffer.from(backup.data).includes("pw-9"));
+throwsKind("Decrypt", () => new a.ImportFile(backup.data, "another password"));
+const restored = acct.createVault().vault;
+assert.equal(restored.importItems(new a.ImportFile(backup.data, "backup password 1")).saved.length, backup.items);
+assert.match(Buffer.from(exporter(restored).finish("Csv", undefined).data).toString(), /forum\.example.*pw-9/);
+
 console.log("wasm bindings: all checks passed");

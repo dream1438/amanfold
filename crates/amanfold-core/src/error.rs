@@ -32,6 +32,11 @@ pub enum Error {
     /// left data out. Do not use the response; report it.
     #[error("possible rollback or withheld data: {0}")]
     Rollback(&'static str),
+    /// A file to import could not be read. The code is one of
+    /// `unknown_format`, `encrypted`, `too_large`, `not_text`, `damaged`,
+    /// `empty` or `needs_password`.
+    #[error("cannot import: {0}")]
+    Import(&'static str),
     /// Invalid argument passed by the caller.
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),

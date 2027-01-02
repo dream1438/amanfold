@@ -2,7 +2,11 @@ package com.amanfold.client
 
 import com.amanfold.core.Account
 import com.amanfold.core.AmanfoldException
+import com.amanfold.core.ExportFile
+import com.amanfold.core.ExportFormat
+import com.amanfold.core.Exporter
 import com.amanfold.core.FieldInput
+import com.amanfold.core.ImportFile
 import com.amanfold.core.ItemKind
 import com.amanfold.core.ItemView
 import com.amanfold.core.LocalVault
@@ -547,8 +551,7 @@ class Amanfold(
             writable(from)
             writable(toVault)
             val o = need()
-            val fields = item.fields.map { FieldInput(it.name, it.value) }
-            val copy = o.vaults[toVault]!!.createItem(item.kind, fields)
+            val copy = o.vaults[toVault]!!.copyItem(o.vaults[from]!!, item.id)
             saveLocal(toVault, copy.id, copy.record)
             val gone = o.vaults[from]!!.setTrashed(id, true)
             saveLocal(from, gone.id, gone.record)
@@ -557,6 +560,82 @@ class Amanfold(
         syncQuietly()
         return newId
     }
+
+    // -----------------------------------------------------------------------
+    // Import and export
+    // -----------------------------------------------------------------------
+
+    /**
+     * Read a file exported from another app, or an Amanfold backup. Adds
+     * nothing yet. Throws [BackupPasswordException] when a backup's password
+     * is missing or wrong.
+     */
+    suspend fun openImport(data: ByteArray, password: String? = null): ImportFile = withContext(io) {
+        need()
+        try {
+            ImportFile(data, password)
+        } catch (e: AmanfoldException.Decrypt) {
+            throw BackupPasswordException()
+        }
+    }
+
+    /** Add the file's items to a vault (the personal one by default), saved in one write. */
+    suspend fun importFile(file: ImportFile, vaultId: String? = null): ImportDone {
+        val done = mutex.withLock {
+            val o = need()
+            val target = vaultId ?: o.personalId
+            writable(target)
+            val v = o.vaults[target] ?: throw IllegalArgumentException("no such vault")
+            withContext(io) {
+                val r = v.importItems(file)
+                if (r.saved.isNotEmpty()) {
+                    try {
+                        val sv = stored().vaults[target] ?: throw IllegalArgumentException("no such vault")
+                        putVault(
+                            sv.copy(
+                                pending = sv.pending + r.saved.map { it.id to B64.encode(it.record) },
+                                cache = B64.encode(v.exportCache()),
+                            ),
+                        )
+                    } catch (e: Exception) {
+                        // Not stored (a full disk, say): go back to the vault as it was,
+                        // so what the person sees is what is really kept.
+                        if (open === o) {
+                            stored().vaults[target]?.let { s ->
+                                o.vaults[target] = o.account.openVault(B64.decode(s.grant), granterOf(o, s), s.cache?.let(B64::decode))
+                                v.destroy()
+                            }
+                        }
+                        throw e
+                    }
+                    _revision.value++
+                }
+                ImportDone(r.saved.size, r.duplicates.toInt(), r.failed.toInt())
+            }
+        }
+        if (done.added > 0) syncQuietly()
+        return done
+    }
+
+    /**
+     * Write every item to a file. Asks for the master password again, so a
+     * phone left unlocked cannot be emptied in one tap.
+     */
+    suspend fun export(format: ExportFormat, masterPassword: String, backupPassword: String?, shared: Boolean): ExportFile =
+        mutex.withLock {
+            val o = need()
+            val s = stored()
+            withContext(io) {
+                unlockAccount(B64.decode(s.bundle), masterPassword, s.secretKey).destroy()
+                val out = Exporter()
+                try {
+                    for ((id, v) in o.vaults) if (shared || id == o.personalId) out.addVault(v)
+                    out.finish(format, backupPassword)
+                } finally {
+                    out.destroy()
+                }
+            }
+        }
 
     private fun saveLocal(vaultId: String, id: String, record: ByteArray) {
         val o = need()
@@ -1135,3 +1214,9 @@ class ServerKeyException : SecurityException("the server's key is not the one th
 
 /** The typed Secret Key failed its checksum. */
 class SecretKeyException : IllegalArgumentException("secret key")
+
+/** The password of an encrypted backup is missing or wrong. */
+class BackupPasswordException : IllegalArgumentException("backup password")
+
+/** What [Amanfold.importFile] did. */
+data class ImportDone(val added: Int, val duplicates: Int, val failed: Int)

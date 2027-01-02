@@ -107,6 +107,34 @@ export interface FieldInput {
   value: string;
 }
 
+export type ExportFormat = "Backup" | "Json" | "Csv";
+
+/** What an import file holds, before anything is added. */
+export interface ImportPreview {
+  /** An encrypted Amanfold backup: ask for its password and try again. */
+  needsPassword: boolean;
+  source: string;
+  logins: number;
+  cards: number;
+  notes: number;
+  others: number;
+  /** Things left behind, by item title. */
+  notices: { title: string; kind: "passkey" | "attachment" | "too_large" | "trashed" | "empty" }[];
+}
+
+export interface ImportDone {
+  added: number;
+  duplicates: number;
+  failed: number;
+}
+
+export interface ExportDone {
+  /** File contents, base64url. */
+  data: string;
+  items: number;
+  leftOut: number;
+}
+
 export interface TotpCode {
   code: string;
   secondsRemaining: number;
@@ -194,6 +222,9 @@ export type Req =
   | { type: "fill"; tabId: number; itemId: string; confirmFrames?: string[]; anySite?: boolean }
   | { type: "pendingSave"; tabId: number; action: "save" | "dismiss"; nonce: string }
   | { type: "totp"; secret: string }
+  | { type: "importPreview"; data: string; password?: string }
+  | { type: "importRun"; data: string; password?: string; vaultId?: string }
+  | { type: "export"; format: ExportFormat; masterPassword: string; backupPassword?: string; shared: boolean }
   | { type: "copied" }
   | { type: "generate"; rules?: PasswordRules; words?: number }
   | { type: "cardInfo"; number: string }

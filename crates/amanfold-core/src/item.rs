@@ -70,6 +70,9 @@ pub mod fields {
     pub const PRIVATE_KEY: &str = "private_key";
     /// Prefix for user-defined fields.
     pub const CUSTOM_PREFIX: &str = "custom:";
+    /// Marks the hidden item that holds a shared vault's name and kind.
+    /// Written by the apps; never exported or taken from an import.
+    pub const VAULT_INFO: &str = "custom:amanfold.vault";
 }
 
 /// Fields that are hidden by default in the UI and never offered to
@@ -201,20 +204,51 @@ impl Item {
         &self.fields
     }
 
-    /// Set a field. Uses concealed or plain display based on the field name.
+    /// Set a field. Uses concealed or plain display based on the field name;
+    /// a field that is already concealed stays concealed.
     /// Card numbers are validated and stored as digits only.
     pub fn set(&mut self, name: &str, value: &str, at: Hlc) -> Result<()> {
         if name.is_empty() {
             return Err(Error::InvalidArgument("empty field name"));
         }
         let value = SecretString::new(self.normalise(name, value)?);
-        let v = if is_concealed_by_default(name) {
+        let concealed = matches!(
+            self.fields.get(name),
+            Some(Field {
+                value: FieldValue::Concealed(_),
+                ..
+            })
+        );
+        let v = if concealed || is_concealed_by_default(name) {
             FieldValue::Concealed(value)
         } else {
             FieldValue::Text(value)
         };
         self.put(name, v, at);
         Ok(())
+    }
+
+    /// Set a field that is hidden until revealed, whatever its name (a
+    /// hidden custom field from an import).
+    pub fn set_concealed(&mut self, name: &str, value: &str, at: Hlc) -> Result<()> {
+        if name.is_empty() {
+            return Err(Error::InvalidArgument("empty field name"));
+        }
+        let value = SecretString::new(self.normalise(name, value)?);
+        self.put(name, FieldValue::Concealed(value), at);
+        Ok(())
+    }
+
+    /// A new item with this one's kind and current values, for moving it to
+    /// another vault. History stays behind.
+    pub fn duplicate(&self, at: Hlc) -> Self {
+        let mut copy = Self::new(self.kind, at);
+        for (name, f) in &self.fields {
+            if f.value != FieldValue::Removed {
+                copy.put(name, f.value.clone(), at);
+            }
+        }
+        copy
     }
 
     /// Remove a field (records a tombstone so the removal syncs).

@@ -500,14 +500,73 @@ public final class AmanfoldSession: ObservableObject {
             if l.vault == vaultId { return id }
             try self.writable(l.vault)
             try self.writable(vaultId)
-            let fields = l.item.fields.map { FieldInput(name: $0.name, value: $0.value) }
-            let copy = try self.vault(vaultId).createItem(kind: l.item.kind, fields: fields)
+            let copy = try self.vault(vaultId).copyItem(from: try self.vault(l.vault), id: id)
             try self.saveLocal(vaultId, copy)
             try self.saveLocal(l.vault, try self.vault(l.vault).setTrashed(id: id, trashed: true))
             return copy.id
         }
         try? await sync()
         return newId
+    }
+
+    // MARK: Import and export
+
+    /// Read a file exported from another app, or an Amanfold backup. Adds
+    /// nothing yet. Throws `BackupPasswordError` when a backup's password is
+    /// missing or wrong.
+    public func openImport(_ data: Data, password: String? = nil) async throws -> ImportFile {
+        _ = try need()
+        do {
+            return try await background { try ImportFile(data: data, password: password) }
+        } catch AmanfoldError.Decrypt {
+            throw BackupPasswordError()
+        }
+    }
+
+    /// Add the file's items to a vault (the personal one by default), saved
+    /// in one write.
+    public func importFile(_ file: ImportFile, to vaultId: String? = nil) async throws -> ImportDone {
+        let done: ImportDone = try await queue.run { @MainActor in
+            let o = try self.need()
+            let target = vaultId ?? o.personalId
+            try self.writable(target)
+            let v = try self.vault(target)
+            let (r, cache) = try await background { (v.importItems(file: file), v.exportCache()) }
+            if !r.saved.isEmpty {
+                do {
+                    guard var sv = try self.stored().vaults[target] else { throw AmanfoldError.NotFound }
+                    for s in r.saved { sv.pending[s.id] = B64.encode(s.record) }
+                    sv.cache = B64.encode(cache)
+                    try self.putVault(sv)
+                } catch {
+                    // Not stored (a full disk, say): go back to the vault as
+                    // it was, so what the person sees is what is really kept.
+                    if let old = try? self.stored().vaults[target] { o.vaults[target] = try? self.reopen(o, old) }
+                    throw error
+                }
+                self.revision += 1
+            }
+            return ImportDone(added: r.saved.count, duplicates: Int(r.duplicates), failed: Int(r.failed))
+        }
+        if done.added > 0 { try? await sync() }
+        return done
+    }
+
+    /// Write every item to a file. Asks for the master password again, so a
+    /// phone left unlocked cannot be emptied in one tap.
+    public func export(_ format: ExportFormat, masterPassword: String, backupPassword: String?, shared: Bool) async throws -> ExportFile {
+        try await queue.run { @MainActor in
+            let o = try self.need()
+            let s = try self.stored()
+            let bundle = try B64.decode(s.bundle)
+            let vaults = o.vaults.filter { shared || $0.key == o.personalId }.map(\.value)
+            return try await background {
+                _ = try unlockAccount(bundle: bundle, password: masterPassword, secretKey: s.secretKey)
+                let out = Exporter()
+                for v in vaults { out.addVault(vault: v) }
+                return try out.finish(format: format, password: backupPassword)
+            }
+        }
     }
 
     private func saveLocal(_ vaultId: String, _ saved: SavedItem) throws {

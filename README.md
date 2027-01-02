@@ -77,7 +77,7 @@ let rec = personal.save(Item::login("Email", "me@example.com", "pw", "https://ma
 4. ✅ Sync server: sign-up with email codes, OPAQUE login, sessions, recovery, verified sync, sharing with roles, key rotation
 5. ✅ Browser extension (beta): safe autofill, cards, one-time codes, shared family and team vaults, every major browser, English and Arabic
 6. ✅ Android and iOS apps (beta): system autofill, fingerprint / Face ID unlock, shared family and team vaults, English and Arabic
-7. Import/export (CSV, Bitwarden, 1Password, FIDO CXF), fuzzing harness
+7. ✅ Import from browsers and other password managers, encrypted backup, JSON and CSV export. Still to do: FIDO CXF, fuzzing harness
 8. Trusted-contact recovery (Shamir), attachments
 
 ## License

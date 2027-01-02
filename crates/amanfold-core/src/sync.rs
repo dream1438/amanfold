@@ -123,6 +123,14 @@ pub fn encrypt_item(
     })
 }
 
+/// About how many bytes an item's record takes on the server (never less).
+pub fn sealed_size(item: &Item) -> usize {
+    bucket(to_cbor(item).len() + 4) + RECORD_OVERHEAD
+}
+
+/// Room for a record's ids, nonces, wrapped item key and CBOR framing.
+const RECORD_OVERHEAD: usize = 512;
+
 /// Decrypt a record. Returns the item and its item key.
 pub fn decrypt_item(vault: &VaultKey, rec: &EncryptedRecord) -> Result<(Item, SymmetricKey)> {
     if rec.format != FORMAT_VERSION {

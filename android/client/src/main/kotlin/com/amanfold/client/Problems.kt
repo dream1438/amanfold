@@ -22,6 +22,12 @@ enum class Problem {
     Unverified,
     NotFound,
     NotInvited,
+    BackupPassword,
+    ImportUnknown,
+    ImportEncrypted,
+    ImportTooLarge,
+    ImportDamaged,
+    ImportEmpty,
     Server,
     Other,
 }
@@ -42,6 +48,15 @@ fun problemOf(e: Throwable, hadCode: Boolean = false): Problem = when (e) {
     is AmanfoldException.Decrypt -> Problem.WrongPassword
     is AmanfoldException.InvalidCode ->
         if (e.reason.contains("secret", ignoreCase = true)) Problem.SecretKey else Problem.RecoveryWords
+    is BackupPasswordException -> Problem.BackupPassword
+    is AmanfoldException.Import -> when (e.reason) {
+        "encrypted" -> Problem.ImportEncrypted
+        "too_large" -> Problem.ImportTooLarge
+        "damaged" -> Problem.ImportDamaged
+        "empty" -> Problem.ImportEmpty
+        "needs_password" -> Problem.BackupPassword
+        else -> Problem.ImportUnknown
+    }
     is AmanfoldException.Rollback, is AmanfoldException.BadSignature -> Problem.Rollback
     is ApiException -> when {
         e.status == 0 -> Problem.Offline

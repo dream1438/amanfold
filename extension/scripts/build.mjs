@@ -46,7 +46,9 @@ const manifest = (target) => {
       default_title: "Amanfold",
       default_icon: { 16: "icons/16.png", 32: "icons/32.png" },
     },
-    permissions: ["storage", "alarms", "webNavigation", "clipboardWrite"],
+    // unlimitedStorage: the encrypted copy of a large imported vault can pass
+    // the 10 MB that extensions get by default. It shows no warning.
+    permissions: ["storage", "unlimitedStorage", "alarms", "webNavigation", "clipboardWrite"],
     host_permissions: ["http://*/*", "https://*/*"],
     content_scripts: [
       {

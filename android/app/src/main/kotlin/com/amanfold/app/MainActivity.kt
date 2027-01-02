@@ -18,7 +18,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import com.amanfold.app.ui.AmanfoldTheme
 import com.amanfold.app.ui.CreateAccountScreen
+import com.amanfold.app.ui.ExportScreen
 import com.amanfold.app.ui.GeneratorScreen
+import com.amanfold.app.ui.ImportScreen
 import com.amanfold.app.ui.ItemDetailScreen
 import com.amanfold.app.ui.ItemEditScreen
 import com.amanfold.app.ui.MembersScreen
@@ -46,6 +48,8 @@ sealed interface Screen {
     data class Edit(val id: String?, val kind: ItemKind) : Screen
     data class Generator(val forEdit: Boolean) : Screen
     data object Settings : Screen
+    data object Import : Screen
+    data object Export : Screen
     data object Sharing : Screen
     data class Members(val vaultId: String) : Screen
 }
@@ -145,7 +149,13 @@ private fun Vault() {
                 back()
             } else null,
         )
-        Screen.Settings -> SettingsScreen(onBack = { back() })
+        Screen.Settings -> SettingsScreen(
+            onBack = { back() },
+            onImport = { stack.add(Screen.Import) },
+            onExport = { stack.add(Screen.Export) },
+        )
+        Screen.Import -> ImportScreen(onBack = { back() })
+        Screen.Export -> ExportScreen(onBack = { back() })
         Screen.Sharing -> SharingScreen(onBack = { back() }, onOpenVault = { stack.add(Screen.Members(it)) })
         is Screen.Members -> MembersScreen(top.vaultId, onBack = { back() })
         else -> VaultListScreen(

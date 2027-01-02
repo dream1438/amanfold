@@ -22,6 +22,10 @@ values.
   compare safety numbers, then share. Roles: owner, can manage, can edit,
   can view. Removing someone moves the vault to a new key at once. Items
   from shared vaults show which vault they are in and fill like your own.
+* **Import** from Chrome, Edge, Brave, Opera, Firefox, Safari, 1Password,
+  Bitwarden, LastPass, Dashlane, NordPass, Proton Pass, KeePass and RoboForm
+  files, or any CSV with a password column. **Export** an encrypted backup,
+  or a readable JSON or CSV file. Both open in a tab of their own.
 * Toolbar badge: number of logins for the open site, `!` on a look-alike site.
 * English and Arabic (right to left). Text lives in `src/shared/locales.ts`;
   a missing translation is a compile error.
@@ -122,7 +126,8 @@ service worker is stopped, lock and unlock, Arabic right-to-left, a second
 browser signing in with the Secret Key and receiving every item, and a
 family vault: invite, compare safety numbers both ways, share, the member
 adds a login the owner receives, and removing the member takes the vault
-away from them.
+away from them. Last, it imports a CSV file twice, exports a backup and a CSV
+file, and restores the backup in another browser.
 
 CI runs the Chromium test in Chromium, Edge, Brave, Opera and Vivaldi, the
 Firefox test in Firefox, and builds the Safari app for macOS and iOS. Arc
@@ -134,7 +139,7 @@ Unsigned Extensions", so it is built but not driven automatically.
 
 * Safari not yet tried by hand on a Mac or iPhone; Arc not tried by hand.
 * Moving vault ownership to someone else (the server doesn't support it yet).
-* Passkeys, identities, import from other managers, an in-page suggestion
+* Passkeys, editing identities, an in-page suggestion
   menu (left out on purpose for now: in-page menus are the main target of
   extension clickjacking).
 * The production server address and its pinned OPAQUE key (until then the

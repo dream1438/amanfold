@@ -42,6 +42,8 @@
     --ok-bg: #0d2a20;
   }
 }
+/* Import and export open in a tab of their own. */
+html.tab body { width: auto; max-width: 560px; max-height: none; margin-inline: auto; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body {
@@ -162,3 +164,7 @@ dialog output { display: block; padding: 10px; background: var(--card); border-r
 .member-email { overflow: hidden; text-overflow: ellipsis; }
 .member-check { display: flex; flex-direction: column; gap: 6px; }
 .check-ok { color: var(--accent); }
+.counts { list-style: none; margin: 0; padding: 0; }
+.counts li { display: flex; justify-content: space-between; gap: 12px; padding-block: 6px; border-block-end: 1px solid var(--line); }
+details ul { margin: 6px 0 0; padding-inline-start: 18px; max-height: 260px; overflow: auto; font-weight: 400; }
+summary { cursor: pointer; }

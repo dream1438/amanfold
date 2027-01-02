@@ -3,9 +3,14 @@
 
 import { ago, currentLang, dir, setLang, t } from "../shared/i18n.ts";
 import type { MessageKey } from "../shared/locales.ts";
+import { fromB64, toB64 } from "../shared/b64.ts";
 import type {
+  ExportDone,
+  ExportFormat,
   FieldInput,
   FillResult,
+  ImportDone,
+  ImportPreview,
   ItemKind,
   ItemView,
   MembersView,
@@ -80,6 +85,7 @@ function errorText(e: unknown): string {
     Unverified: "errUnverified",
   };
   if (map[name]) return t(map[name]);
+  if (name === "Import") return importError(err.message);
   if (name === "Local") return err.message;
   const msg = err?.message ?? "";
   if (name === "Server") {
@@ -93,6 +99,19 @@ function errorText(e: unknown): string {
   }
   return t("errGeneric", msg || name);
 }
+
+function importError(message: string): string {
+  const map: Record<string, MessageKey> = {
+    encrypted: "errImportEncrypted",
+    too_large: "errImportTooLarge",
+    damaged: "errImportDamaged",
+    empty: "errImportEmpty",
+    needs_password: "errBackupPassword",
+  };
+  return t(map[message.replace(/^cannot import: /, "")] ?? "errImportUnknown");
+}
+
+const local = (key: MessageKey) => Object.assign(new Error(t(key)), { name: "Local" });
 
 const app = document.getElementById("app")!;
 let status: Status;
@@ -186,6 +205,8 @@ async function refresh() {
   if (status.kit) return showKit();
   if (status.state === "new") return showWelcome();
   if (status.state === "locked") return showUnlock();
+  if (location.hash === "#import") return showImport();
+  if (location.hash === "#export") return showExport();
   return showHome();
 }
 
@@ -200,6 +221,7 @@ async function main() {
   if (q.get("tab")) tabId = Number(q.get("tab"));
   else if (byUrl) tabId = (await chrome.tabs.query({})).find((t) => t.url === byUrl)?.id;
   else tabId = (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id;
+  document.documentElement.classList.toggle("tab", ["#import", "#export"].includes(location.hash));
   await refresh();
 }
 
@@ -1127,6 +1149,11 @@ async function showSettings() {
         h("button", { class: "danger", onclick: signOut }, t("signOut")),
         h("button", { class: "danger", onclick: showDeleteAccount }, t("deleteAccount")),
       ),
+      h("h2", {}, t("importExport")),
+      h("div", { class: "actions" },
+        h("button", { onclick: () => openPage("import") }, t("importTitle")),
+        h("button", { onclick: () => openPage("export") }, t("exportTitle")),
+      ),
       h("h2", {}, t("helpPrivacy")),
       h("div", { class: "actions" },
         ...([["support", "support/"], ["privacyNotice", "privacy/"], ["terms", "terms/"]] as [MessageKey, string][]).map(([label, path]) =>
@@ -1134,6 +1161,178 @@ async function showSettings() {
       ),
       h("p", { class: "muted small" }, t("version", status.version)),
       h("p", { class: "muted small" }, t("betaNote")),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Import and export. They open in a tab of their own: the browser closes the
+// popup as soon as a file window takes the focus.
+// ---------------------------------------------------------------------------
+
+function openPage(page: "import" | "export") {
+  void chrome.tabs.create({ url: chrome.runtime.getURL(`popup.html#${page}`) });
+  window.close();
+}
+
+function leavePage() {
+  history.replaceState(null, "", location.pathname + location.search);
+  void showSettings();
+}
+
+/** "Label: number" lines, leaving out zeros. */
+function counts(rows: [MessageKey, number][], testid: string) {
+  return h("ul", { class: "counts", "data-testid": testid },
+    ...rows.filter(([, n]) => n > 0).map(([k, n]) => h("li", {}, h("span", {}, t(k)), h("b", {}, n.toLocaleString(currentLang())))));
+}
+
+async function showImport() {
+  let vaults: VaultView[] = [];
+  try {
+    vaults = (await call<SharingView>({ type: "sharing" })).vaults.filter((v) => v.role !== "reader");
+  } catch {
+    // Offline: the personal vault is always there.
+  }
+  const passwordSlot = h("div", {});
+  screen(
+    header(t("importTitle"), { back: leavePage }),
+    h("main", {},
+      h("p", {}, t("importBody")),
+      h("p", { class: "muted small" }, t("importHow")),
+      form(
+        async (d) => {
+          const file = d.get("file") as File;
+          if (file.size > MAX_IMPORT_FILE) throw local("errImportTooLarge");
+          const password = String(d.get("backupPassword") ?? "") || undefined;
+          const data = toB64(new Uint8Array(await file.arrayBuffer()));
+          const found = await call<ImportPreview>({ type: "importPreview", data, password }).catch((e) => {
+            throw (e as Error).name === "Decrypt" ? local("errBackupPassword") : e;
+          });
+          if (found.needsPassword) {
+            passwordSlot.replaceChildren(input("backupPassword", "importBackupPassword", { type: "password", required: true, autocomplete: "off", dir: "ltr" }));
+            setTimeout(() => passwordSlot.querySelector("input")?.focus());
+            return;
+          }
+          showImportPreview(found, data, password, vaults);
+        },
+        input("file", "importFile", {
+          type: "file",
+          required: true,
+          accept: ".csv,.json,.1pux,.zip,.txt,.amanfold",
+          onchange: () => passwordSlot.replaceChildren(),
+        }),
+        passwordSlot,
+        h("button", { type: "submit", class: "primary wide" }, t("importCheck")),
+      ),
+    ),
+  );
+}
+
+const MAX_IMPORT_FILE = 40 * 1024 * 1024;
+
+const NOTICE: Record<ImportPreview["notices"][number]["kind"], MessageKey> = {
+  passkey: "noticePasskey",
+  attachment: "noticeAttachment",
+  too_large: "noticeTooLarge",
+  trashed: "noticeTrashed",
+  empty: "noticeEmpty",
+};
+
+function showImportPreview(found: ImportPreview, data: string, password: string | undefined, vaults: VaultView[]) {
+  const shared = vaults.filter((v) => v.kind !== "personal");
+  screen(
+    header(t("importTitle"), { back: () => void showImport() }),
+    h("main", {},
+      h("h2", {}, t("importFound", found.source)),
+      counts([["logins", found.logins], ["cards", found.cards], ["secureNotes", found.notes], ["otherItems", found.others]], "import-found"),
+      found.notices.length > 0 &&
+        h("details", { class: "banner", "data-testid": "import-notices" },
+          h("summary", {}, t("importNotices", found.notices.length)),
+          // A few hundred lines are enough to read; the count above is exact.
+          h("ul", {}, ...found.notices.slice(0, 500).map((n) => h("li", {}, h("bdi", {}, n.title || t("untitled")), ` (${t(NOTICE[n.kind])})`)))),
+      form(
+        async (d) => {
+          const done = await call<ImportDone>({ type: "importRun", data, password, vaultId: String(d.get("vault") ?? "") || undefined });
+          showImportDone(done, found.source);
+        },
+        shared.length > 0 &&
+          h("label", { for: "f-vault" }, h("span", {}, t("importVault")),
+            h("select", { id: "f-vault", name: "vault" },
+              // Personal first and always the default: nobody should share
+              // their whole password list by not noticing this choice.
+              h("option", { value: "", selected: true }, t("personalVault")),
+              ...shared.map((v) => h("option", { value: v.id }, v.name)))),
+        h("button", { type: "submit", class: "primary wide", autofocus: true }, t("importRun")),
+      ),
+    ),
+  );
+}
+
+function showImportDone(done: ImportDone, source: string) {
+  screen(
+    header(t("importDone"), { back: leavePage }),
+    h("main", {},
+      counts([["importAdded", done.added], ["importDuplicates", done.duplicates], ["importFailed", done.failed]], "import-done"),
+      source !== "Amanfold" && h("p", { class: "banner" }, t("importAfter")),
+      h("div", { class: "actions" }, h("button", { onclick: () => void showImport() }, t("importAnother"))),
+    ),
+  );
+}
+
+async function showExport(format: ExportFormat = "Backup") {
+  const backup = format === "Backup";
+  const formats: [ExportFormat, MessageKey][] = [["Backup", "exportBackup"], ["Json", "exportJson"], ["Csv", "exportCsv"]];
+  const pw = { type: "password", required: true, autocomplete: "new-password", dir: "ltr" };
+  screen(
+    header(t("exportTitle"), { back: leavePage }),
+    h("main", {},
+      h("p", {}, t("exportBody")),
+      form(
+        async (d) => {
+          const backupPassword = backup ? String(d.get("backupPassword")) : undefined;
+          if (backupPassword !== undefined) {
+            if ([...backupPassword].length < 10) throw local("passwordShort");
+            if (backupPassword !== d.get("backupRepeat")) throw local("passwordsDiffer");
+          }
+          const done = await call<ExportDone>({
+            type: "export",
+            format,
+            masterPassword: String(d.get("masterPassword")),
+            backupPassword,
+            shared: d.get("shared") === "on",
+          });
+          download(fromB64(done.data), `amanfold-${new Date().toISOString().slice(0, 10)}.${{ Backup: "amanfold", Json: "json", Csv: "csv" }[format]}`);
+          showExportDone(done, backup);
+        },
+        h("label", { for: "f-format" }, h("span", {}, t("exportFormat")),
+          h("select", { id: "f-format", name: "format", onchange: (e: Event) => void showExport((e.target as HTMLSelectElement).value as ExportFormat) },
+            ...formats.map(([v, k]) => h("option", { value: v, selected: v === format }, t(k))))),
+        backup && input("backupPassword", "exportBackupPassword", pw),
+        backup && input("backupRepeat", "exportBackupRepeat", pw),
+        backup && h("p", { class: "muted small" }, t("exportBackupHint")),
+        !backup && h("p", { class: "banner danger" }, t("exportWarning")),
+        !backup && h("label", { class: "check" }, h("input", { type: "checkbox", name: "understand", required: true }), h("span", {}, t("exportUnderstand"))),
+        h("label", { class: "check" }, h("input", { type: "checkbox", name: "shared" }), h("span", {}, t("exportShared"))),
+        input("masterPassword", "masterPassword", { ...pw, autocomplete: "current-password" }),
+        h("button", { type: "submit", class: "primary wide" }, t("exportRun")),
+      ),
+    ),
+  );
+}
+
+function download(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/octet-stream" }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+function showExportDone(done: ExportDone, backup: boolean) {
+  screen(
+    header(t("exportTitle"), { back: leavePage }),
+    h("main", { "data-testid": "export-done" },
+      h("p", {}, t("exportDone", done.items)),
+      done.leftOut > 0 && h("p", {}, t("exportLeftOut", done.leftOut)),
+      !backup && h("p", { class: "banner danger" }, t("exportWarning")),
     ),
   );
 }

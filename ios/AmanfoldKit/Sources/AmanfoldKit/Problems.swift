@@ -5,6 +5,7 @@ public enum Problem: Equatable {
     case wrongPassword, secretKey, recoveryWords, offline, exists, badServer, serverKey
     case rollback, signedOut, verification, code, rateLimited, locked
     case readOnly, safetyNumber, unverified, notFound, notInvited
+    case backupPassword, importUnknown, importEncrypted, importTooLarge, importDamaged, importEmpty
     case server(String), other(String)
 
     /// The sentence to show.
@@ -28,6 +29,12 @@ public enum Problem: Equatable {
         case .unverified: return L("err_unverified")
         case .notFound: return L("err_not_found")
         case .notInvited: return L("err_not_invited")
+        case .backupPassword: return L("err_backup_password")
+        case .importUnknown: return L("err_import_unknown")
+        case .importEncrypted: return L("err_import_encrypted")
+        case .importTooLarge: return L("err_import_too_large")
+        case .importDamaged: return L("err_import_damaged")
+        case .importEmpty: return L("err_import_empty")
         case .server(let m): return L("err_server", m)
         case .other(let m): return L("err_generic", m)
         }
@@ -45,12 +52,22 @@ public func problem(of e: Error, hadCode: Bool = false) -> Problem {
     case is ReadOnlyError: return .readOnly
     case is FingerprintChangedError: return .safetyNumber
     case is UnverifiedMembersError: return .unverified
+    case is BackupPasswordError: return .backupPassword
     case let a as AmanfoldError:
         switch a {
         case .Decrypt: return .wrongPassword
         case .InvalidCode(let reason): return reason.lowercased().contains("secret") ? .secretKey : .recoveryWords
         case .Rollback, .BadSignature: return .rollback
         case .NotFound: return .notFound
+        case .Import(let reason):
+            switch reason {
+            case "encrypted": return .importEncrypted
+            case "too_large": return .importTooLarge
+            case "damaged": return .importDamaged
+            case "empty": return .importEmpty
+            case "needs_password": return .backupPassword
+            default: return .importUnknown
+            }
         default: return .other(String(describing: a))
         }
     case let a as ApiError:
@@ -65,6 +82,18 @@ public func problem(of e: Error, hadCode: Bool = false) -> Problem {
     default:
         return .other(String(describing: e))
     }
+}
+
+/// The password of an encrypted backup is missing or wrong.
+public struct BackupPasswordError: Error {
+    public init() {}
+}
+
+/// What `AmanfoldSession.importFile` did.
+public struct ImportDone: Equatable {
+    public let added: Int
+    public let duplicates: Int
+    public let failed: Int
 }
 
 /// The page address AutoFill matches for an iOS service identifier. Domains
