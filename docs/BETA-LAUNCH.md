@@ -82,7 +82,7 @@ off, unless the owner decides otherwise.
 
 | | Item | Who |
 | --- | --- | --- |
-| ✅ | Server live at api.amanfold.com with HTTPS, hourly encrypted backups, uptime alerts every 10 minutes | — |
+| ✅ | Server live at api.amanfold.com with HTTPS, hourly encrypted backups, uptime and backup alerts (GitHub runs the check about every 6 hours) | — |
 | ⬜ | Restore test: restore last night's backup into a scratch container and open a vault | Owner runs, Claude guides |
 | ⬜ | Deploy the server with invite-only sign-up switched on (`AMANFOLD_SIGNUP=invite`); remove any `AMANFOLD_INVITE_URL` line from the server `.env` so invitations link to `/get/` | Owner approves in the server thread |
 | ⬜ | First invite wave: 50 addresses, watch CPU and memory for 48 hours, then grow | Owner |

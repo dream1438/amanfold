@@ -62,6 +62,26 @@ jobs:
         run: |
           sudo docker compose exec -T backup /usr/local/bin/backup.sh
           sudo docker compose exec -T backup restic snapshots | grep amanfold
+          # The server reports the good backup, for the uptime check.
+          curl -sfk --resolve api.localhost:443:127.0.0.1 https://api.localhost/v1/server | jq -e '(now - .last_backup) | . >= -5 and . < 300'
+      - name: Backup recovers from a leftover lock, and failures are visible
+        working-directory: deploy
+        run: |
+          # A run killed half-way leaves its lock behind.
+          sudo docker compose exec -T backup sh -c '
+            sleep 60 | restic backup --stdin >/dev/null 2>&1 &
+            p=$!
+            for i in $(seq 1 30); do [ -n "$(ls "$RESTIC_REPOSITORY/locks")" ] && break; sleep 1; done
+            kill -9 $p; wait $p || true
+            [ -n "$(ls "$RESTIC_REPOSITORY/locks")" ]'
+          sudo docker compose exec -T backup /usr/local/bin/backup.sh
+          # A failed run keeps the last good time and says why it failed.
+          before=$(sudo docker compose exec -T backup cat /data/backup-ok)
+          if sudo docker compose exec -T -e RESTIC_PASSWORD_FILE=/etc/hostname backup /usr/local/bin/backup.sh > /tmp/failed.log 2>&1; then exit 1; fi
+          cat /tmp/failed.log
+          grep -i 'wrong password' /tmp/failed.log
+          grep 'backup: FAILED' /tmp/failed.log
+          [ "$(sudo docker compose exec -T backup cat /data/backup-ok)" = "$before" ]
       - name: Restore
         working-directory: deploy
         run: |

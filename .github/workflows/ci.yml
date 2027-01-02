@@ -27,6 +27,13 @@ jobs:
       - run: PROPTEST_CASES=2000 cargo test -p amanfold-core --release
       - run: cargo build -p amanfold-core --target wasm32-unknown-unknown --release
 
+  # The uptime workflow's decisions: what counts as down, when to alert.
+  uptime-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --test .github/scripts/uptime-report.test.js
+
   # The committed site/ must match what website/build.py produces.
   website:
     runs-on: ubuntu-latest

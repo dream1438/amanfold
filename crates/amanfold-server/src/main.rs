@@ -29,6 +29,7 @@
 //! | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, for links in waitlist emails. |
 //! | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser. |
 //! | `AMANFOLD_SIGNUP` | `open` | `invite`: only addresses invited with `amanfold-server invite` can sign up. |
+//! | `AMANFOLD_BACKUP_STATUS` | | File with the time of the last good backup, reported by `GET /v1/server`. |
 //! | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once; more get `503 busy` straight away. |
 //! | `AMANFOLD_DB_READERS` | `4` | Read-only database connections beside the writer. |
 //! | `AMANFOLD_THREADS` | CPUs allowed | Worker threads for requests. |
@@ -357,6 +358,7 @@ fn serve() {
                     .unwrap_or_else(|| fail("AMANFOLD_SIGNUP: expected open or invite"))
             })
             .unwrap_or_default(),
+        backup_status: env("AMANFOLD_BACKUP_STATUS").map(Into::into),
         ..Config::default()
     };
 
