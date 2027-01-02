@@ -106,6 +106,9 @@ pub struct Config {
     pub allowed_origins: Vec<String>,
     /// Who may create an account (`AMANFOLD_SIGNUP`).
     pub signup: invites::SignupMode,
+    /// File holding the time of the last good backup (Unix seconds),
+    /// reported by `GET /v1/server` for monitoring (`AMANFOLD_BACKUP_STATUS`).
+    pub backup_status: Option<std::path::PathBuf>,
 }
 
 impl Default for Config {
@@ -125,6 +128,7 @@ impl Default for Config {
             site_url: "https://amanfold.com".into(),
             allowed_origins: Vec::new(),
             signup: invites::SignupMode::Open,
+            backup_status: None,
         }
     }
 }

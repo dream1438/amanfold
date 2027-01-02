@@ -275,14 +275,25 @@ fn accepted() -> (StatusCode, Json<Value>) {
 /// production OPAQUE public key pinned; this is for checking and for
 /// self-hosted servers (trust on first use).
 pub async fn server_info(State(st): St) -> Json<Value> {
-    Json(json!({
+    let mut info = json!({
         "server_identity": String::from_utf8_lossy(auth::SERVER_IDENTITY),
         "opaque_public_key": B64(st.secrets.opaque.public_key()),
         "format": FORMAT_VERSION,
         "version": env!("CARGO_PKG_VERSION"),
         "email_verification": st.cfg.require_email_verification,
         "signup": st.cfg.signup.as_str(),
-    }))
+    });
+    // For the uptime check: null until the first good backup. Left out when
+    // backups are not set up to report here (self-hosted servers).
+    if let Some(path) = &st.cfg.backup_status {
+        info["last_backup"] = json!(last_backup(path));
+    }
+    Json(info)
+}
+
+/// Unix time in the file the backup job writes, if there is a valid one.
+fn last_backup(path: &std::path::Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
 // ---------------------------------------------------------------------------

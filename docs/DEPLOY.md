@@ -243,7 +243,9 @@ the history. The install script prints a backup SSH key to add under the
 Storage Box's SSH keys.
 
 Optional: healthchecks.io → new check, period 1 hour, grace 2 hours. Copy
-its ping URL. You get an email if backups stop.
+its ping URL. You get an email if backups stop. Without it the uptime check
+on GitHub (step 9) still opens an issue when the last good backup is more
+than 3 hours old.
 
 ### 7. Fill in the settings (on the server)
 
@@ -292,6 +294,11 @@ uptimerobot.com → **New monitor**, HTTPS, URL
 `opaque_public_key`. Add a second for `https://amanfold.com`. You get an
 email when either goes down. UptimeRobot also warns before a certificate
 expires (Caddy renews 30 days early, so a warning means something is wrong).
+
+GitHub also checks for free (`.github/workflows/uptime.yml`): it opens an
+issue, which GitHub emails to you, when the server or website is down or when
+backups stop. GitHub delays frequent schedules, in practice to about every 6
+hours, so add UptimeRobot if you want to hear about an outage within minutes.
 
 ### 10. Make the server image public (you, once)
 
@@ -364,6 +371,7 @@ Amanfold to its own server before leaving beta.
 | Logs | `docker compose logs -f server` |
 | Status | `docker compose ps` |
 | Backups | `docker compose exec backup restic snapshots` |
+| Why a backup failed | `docker compose logs --tail 50 backup` (the lines above `backup: FAILED`) |
 | Restore | `sh scripts/restore.sh` (list), `sh scripts/restore.sh latest` |
 | Pin an exact build | set `AMANFOLD_IMAGE=ghcr.io/dream1438/amanfold-server@sha256:<digest>` in `.env` (the digest is on the workflow run's summary page), then `docker compose up -d` |
 | Invitation counts | `docker compose exec server amanfold-server invite status` |

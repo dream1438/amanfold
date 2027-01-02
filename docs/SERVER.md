@@ -252,7 +252,9 @@ are the only ones that answer CORS preflights, and only for the origins in
 ### Server info
 
 `GET /v1/server` → `{server_identity, opaque_public_key, format, version,
-email_verification, signup}` (`signup`: `"open"` or `"invite"`). Production apps ship the OPAQUE public key pinned; this
+email_verification, signup, last_backup?}` (`signup`: `"open"` or `"invite"`;
+`last_backup`: Unix time of the last good backup or `null`, only with
+`AMANFOLD_BACKUP_STATUS` set). Production apps ship the OPAQUE public key pinned; this
 endpoint is for checks and for self-hosted servers.
 
 ## Running it
@@ -282,6 +284,7 @@ target/release/amanfold-server serve
 | `AMANFOLD_NO_EMAIL_VERIFICATION` | `0` | `1` for a private self-hosted server: sign-up and recovery skip the email code (recovery still needs the recovery kit). Anyone who can reach the server can then tell whether an address has an account, so keep it behind a VPN or firewall; the server logs a warning at start. |
 | `AMANFOLD_SITE_URL` | `https://amanfold.com` | Website, used in waitlist email links. |
 | `AMANFOLD_ALLOWED_ORIGINS` | | Comma-separated origins allowed to call the waitlist from a browser, e.g. `https://amanfold.com,https://www.amanfold.com`. Empty: no CORS. |
+| `AMANFOLD_BACKUP_STATUS` | | File the backup job writes the time of each good backup to (Unix seconds). Reported as `last_backup` in `GET /v1/server` so monitoring notices when backups stop. |
 | `AMANFOLD_MAX_IN_FLIGHT` | `256` | Requests handled at once. Past this the server answers `503 {"error":"busy"}` with `Retry-After: 2` immediately. |
 | `AMANFOLD_DB_READERS` | `4` | Read-only SQLite connections used beside the single writer. |
 | `AMANFOLD_THREADS` | CPUs available | Async worker threads. Follows the container's CPU limit by default. |

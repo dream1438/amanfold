@@ -1131,6 +1131,32 @@ async fn account_deletion_removes_everything() {
 }
 
 #[tokio::test]
+async fn server_info_reports_the_last_backup() {
+    let info = |path: Option<std::path::PathBuf>| async move {
+        let s = Srv::with(Config {
+            backup_status: path,
+            ..Config::default()
+        });
+        s.call(Method::GET, "/v1/server", None, None).await.1
+    };
+    // Not set up: left out, so nothing looks broken.
+    assert!(info(None).await.get("last_backup").is_none());
+
+    let file = std::env::temp_dir().join(format!("amanfold-backup-ok-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let missing = info(Some(file.clone())).await;
+    assert_eq!(missing.get("last_backup"), Some(&Value::Null));
+    std::fs::write(&file, "1798866000\n").unwrap();
+    assert_eq!(
+        info(Some(file.clone())).await["last_backup"],
+        json!(1798866000u64)
+    );
+    std::fs::write(&file, "garbage").unwrap();
+    assert!(info(Some(file.clone())).await["last_backup"].is_null());
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[tokio::test]
 async fn invite_only_signup() {
     let db = store::open(":memory:").unwrap();
     assert!(amanfold_server::invites::add(&db, "in@example.com", "en", "manual").unwrap());
